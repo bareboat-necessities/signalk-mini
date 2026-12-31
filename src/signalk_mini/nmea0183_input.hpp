@@ -171,6 +171,14 @@ public:
         if (!parser_.parse_span(token->text, sentence, validate_checksum)) return false;
 
         const NmeaSentenceId sentence_id = classify_nmea_sentence_id(sentence);
+        if ((sentence_id >= NmeaSentenceId::RMC && sentence_id <= NmeaSentenceId::GSA) ||
+            nmea_sentence_code(sentence) == nmea_sentence_code('R','M','A')) {
+            const auto before = store_.model().gnss.fix;
+            if (!rx_.apply_sentence(sentence, store_.model(), now_us, source)) return false;
+            if (store_.commit_fix(before, source_id, now_us) && sentence_id == NmeaSentenceId::GSA)
+                mark_changed_from_sentence(sentence_id, sentence, source_id, now_us);
+            return true;
+        }
         const bool magnetic_heading_only = sentence_id == NmeaSentenceId::HDM || sentence_id == NmeaSentenceId::HDG;
         const auto previous_heading_deg = store_.model().ins.imu.heading_deg;
         const uint32_t sky_view_sequence_before = store_.model().gnss.sky_view.sequence;
@@ -202,13 +210,6 @@ public:
 private:
     void mark(ModelField field, SourceId source_id, uint64_t now_us) { store_.mark_changed(field, source_id, now_us); }
 
-    void mark_gnss_position(SourceId source_id, uint64_t now_us) { mark(ModelField::GnssFixLatDeg, source_id, now_us); mark(ModelField::GnssFixLonDeg, source_id, now_us); }
-    void mark_gnss_time(SourceId source_id, uint64_t now_us) { mark(ModelField::GnssTimestampS, source_id, now_us); }
-    void mark_gnss_date(SourceId source_id, uint64_t now_us) { mark(ModelField::GnssDateDay, source_id, now_us); mark(ModelField::GnssDateMonth, source_id, now_us); mark(ModelField::GnssDateYear, source_id, now_us); }
-    void mark_gnss_fix_quality(SourceId source_id, uint64_t now_us) {
-        mark(ModelField::GnssFixQuality, source_id, now_us); mark(ModelField::GnssFixValid, source_id, now_us); mark(ModelField::GnssSatellitesUsed, source_id, now_us); mark(ModelField::GnssHdop, source_id, now_us);
-        mark(ModelField::GnssFixAltitudeMslM, source_id, now_us); mark(ModelField::GnssFixAltitudeHaeM, source_id, now_us); mark(ModelField::GnssGeoidalSeparationM, source_id, now_us); mark(ModelField::GnssDgpsAgeS, source_id, now_us); mark(ModelField::GnssDgpsStationId, source_id, now_us);
-    }
     void mark_route_course(SourceId source_id, uint64_t now_us) {
         mark(ModelField::RouteApbXteNmi, source_id, now_us); mark(ModelField::RouteApbOriginToDestinationBearingDeg, source_id, now_us); mark(ModelField::RouteApbPresentToDestinationBearingDeg, source_id, now_us);
         mark(ModelField::RouteApbHeadingToSteerDeg, source_id, now_us); mark(ModelField::RouteApbArrivalCircleEntered, source_id, now_us); mark(ModelField::RouteApbPerpendicularPassed, source_id, now_us); mark(ModelField::RouteApbDestinationId, source_id, now_us);
@@ -233,13 +234,13 @@ private:
 
     void mark_changed_from_sentence(NmeaSentenceId id, const nmea0183_connector::NmeaSentence& sentence, SourceId source_id, uint64_t now_us) {
         switch (id) {
-        case NmeaSentenceId::RMC: mark_gnss_position(source_id, now_us); mark_gnss_time(source_id, now_us); mark_gnss_date(source_id, now_us); mark(ModelField::GnssSpeedKn, source_id, now_us); mark(ModelField::GnssTrackDeg, source_id, now_us); mark(ModelField::GnssFixValid, source_id, now_us); break;
-        case NmeaSentenceId::GGA: mark_gnss_position(source_id, now_us); mark_gnss_time(source_id, now_us); mark_gnss_fix_quality(source_id, now_us); break;
-        case NmeaSentenceId::GLL: mark_gnss_position(source_id, now_us); mark_gnss_time(source_id, now_us); mark(ModelField::GnssFixValid, source_id, now_us); break;
-        case NmeaSentenceId::GNS: mark_gnss_position(source_id, now_us); mark_gnss_time(source_id, now_us); mark_gnss_fix_quality(source_id, now_us); break;
-        case NmeaSentenceId::ZDA: mark_gnss_time(source_id, now_us); mark_gnss_date(source_id, now_us); break;
-        case NmeaSentenceId::VTG: mark(ModelField::GnssSpeedKn, source_id, now_us); mark(ModelField::GnssTrackDeg, source_id, now_us); break;
-        case NmeaSentenceId::GSA: mark(ModelField::GnssFixType, source_id, now_us); mark(ModelField::GnssFixValid, source_id, now_us); mark(ModelField::GnssDopActiveFixMode, source_id, now_us); mark(ModelField::GnssDopActivePdop, source_id, now_us); mark(ModelField::GnssHdop, source_id, now_us); mark(ModelField::GnssDopActiveVdop, source_id, now_us); break;
+        case NmeaSentenceId::RMC:
+        case NmeaSentenceId::GGA:
+        case NmeaSentenceId::GLL:
+        case NmeaSentenceId::GNS:
+        case NmeaSentenceId::ZDA:
+        case NmeaSentenceId::VTG: break; // committed as a unit
+        case NmeaSentenceId::GSA: mark(ModelField::GnssDopActiveFixMode, source_id, now_us); mark(ModelField::GnssDopActivePdop, source_id, now_us); mark(ModelField::GnssHdop, source_id, now_us); mark(ModelField::GnssDopActiveVdop, source_id, now_us); break;
         case NmeaSentenceId::GFA: mark(ModelField::GnssFixAccuracyHorizontalM, source_id, now_us); mark(ModelField::GnssFixAccuracyVerticalM, source_id, now_us); mark(ModelField::GnssFixAccuracyPdop, source_id, now_us); mark(ModelField::GnssHdop, source_id, now_us); mark(ModelField::GnssFixAccuracyVdop, source_id, now_us); break;
         case NmeaSentenceId::GSV: mark(ModelField::GnssSatellitesInView, source_id, now_us); mark(ModelField::GnssSatellitePrn0, source_id, now_us); mark(ModelField::GnssSatelliteElevationDeg0, source_id, now_us); mark(ModelField::GnssSatelliteAzimuthDeg0, source_id, now_us); mark(ModelField::GnssSatelliteSnrDb0, source_id, now_us); break;
         case NmeaSentenceId::HDT: mark(ModelField::ImuHeadingTrueDeg, source_id, now_us); break;

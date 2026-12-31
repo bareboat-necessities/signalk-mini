@@ -1,5 +1,5 @@
 #include <chrono>
-#include "ais_replay.hpp"
+#include "replay.hpp"
 // Synthetic 168-bit type 1 AIS reports, varying only MMSI.
 static std::string position_report(unsigned mmsi) {
     const uint64_t first42 = ((1ULL << 32) | mmsi) << 4;

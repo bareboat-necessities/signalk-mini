@@ -229,9 +229,7 @@ private:
         const auto& model = store_.model();
         switch (mapped.object_kind) {
         case SignalKObjectKind::Position:
-            return newest_source(ModelField::GnssFixLatDeg, model.gnss.fix.fix_lat_deg.last_update_us,
-                                 ModelField::GnssFixLonDeg, model.gnss.fix.fix_lon_deg.last_update_us,
-                                 ModelField::GnssFixAltitudeHaeM, model.gnss.fix.fix_alt_hae_m.last_update_us);
+            return store_.source_id_for(ModelField::GnssFixLatDeg);
         case SignalKObjectKind::Attitude:
             return newest_source(ModelField::ImuPitchDeg, model.ins.imu.pitch_deg.last_update_us,
                                  ModelField::ImuRollDeg, model.ins.imu.roll_deg.last_update_us);

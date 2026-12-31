@@ -5,6 +5,7 @@
 #include <ship_data_model.hpp>
 #include "memory_profile.hpp"
 #include "types.hpp"
+#include "fix_history.hpp"
 
 namespace signalk_mini {
 
@@ -15,8 +16,12 @@ inline uint32_t model_change_timestamp_ms(uint64_t now_us) {
 struct ModelChange {
     ModelField field = ModelField::None;
     SourceId source_id = 0;
+    bool fix_lost = false;
     uint32_t timestamp_ms = 0;
     uint32_t sequence = 0;
+    ModelChange() = default;
+    ModelChange(ModelField field_, SourceId id, uint32_t ms, uint32_t seq)
+        : field(field_), source_id(id), timestamp_ms(ms), sequence(seq) {}
 };
 
 template<size_t Capacity>
@@ -71,6 +76,7 @@ private:
             const uint16_t index = static_cast<uint16_t>((tail_ + reverse_offset) % Capacity);
             ModelChange& existing = items_[index];
             if (existing.field == change.field && existing.source_id == change.source_id && slots_[index] == slot) {
+                existing.fix_lost = change.fix_lost;
                 existing.timestamp_ms = change.timestamp_ms;
                 existing.sequence = change.sequence;
                 ++coalesced_count_;
@@ -142,6 +148,11 @@ public:
             if (entry.kind != SourceValueKind::Empty && entry.path == path && entry.source_id == source_id) return &entry;
         }
         return nullptr;
+    }
+
+    void remove_positions(SourceId id) {
+        for (auto& entry : entries_)
+            if (entry.kind == SourceValueKind::Position && entry.source_id == id) entry = {};
     }
 
     size_t count_for(const char* path) const {
@@ -217,6 +228,56 @@ public:
     const SourceValues& source_values() const { return source_values_; }
     void set_mark_observer(IModelMarkObserver* observer) { mark_observer_ = observer; }
 
+    using Fix = ship_data_model::GnssData<Real>;
+    bool commit_fix(const Fix& before, SourceId id, uint64_t now) {
+        auto& fix = model_.gnss.fix;
+        const bool loss = fix.fix_valid.revision != before.fix_valid.revision && !fix.fix_valid.value;
+        const bool position = fix.fix_lat_deg.revision != before.fix_lat_deg.revision;
+        if (!history_.accept(fix, before, id, now)) {
+            fix = before;
+            return false;
+        }
+        if (loss) source_values_.remove_positions(id);
+        const bool other = source_id_for(ModelField::GnssFixLatDeg) != id;
+        if (loss && before.fix_lat_deg.valid && other) {
+            fix = before;
+            return false;
+        }
+        if (position && fix.fix_lat_deg.revision == before.fix_lat_deg.revision &&
+            (other || !before.fix_lat_deg.valid)) {
+            // Complementary RMC speed and course are independent measurements.
+            const auto speed = fix.speed_kn;
+            const auto track = fix.track_deg;
+            fix = before;
+            fix.speed_kn = speed;
+            fix.track_deg = track;
+        }
+        auto changed = [&](const auto& value, const auto& old, ModelField field) {
+            if (value.revision != old.revision || value.valid != old.valid) mark_changed(field, id, now);
+        };
+        changed(fix.fix_lat_deg, before.fix_lat_deg, ModelField::GnssFixLatDeg);
+        changed(fix.fix_lon_deg, before.fix_lon_deg, ModelField::GnssFixLonDeg);
+        changed(fix.speed_kn, before.speed_kn, ModelField::GnssSpeedKn);
+        changed(fix.track_deg, before.track_deg, ModelField::GnssTrackDeg);
+        changed(fix.vertical_speed_m_s, before.vertical_speed_m_s, ModelField::GnssVerticalSpeedMs);
+        changed(fix.timestamp_s, before.timestamp_s, ModelField::GnssTimestampS);
+        changed(fix.date_day, before.date_day, ModelField::GnssDateDay);
+        changed(fix.date_month, before.date_month, ModelField::GnssDateMonth);
+        changed(fix.date_year, before.date_year, ModelField::GnssDateYear);
+        changed(fix.fix_quality, before.fix_quality, ModelField::GnssFixQuality);
+        changed(fix.fix_type, before.fix_type, ModelField::GnssFixType);
+        changed(fix.fix_valid, before.fix_valid, ModelField::GnssFixValid);
+        changed(fix.fix_alt_msl_m, before.fix_alt_msl_m, ModelField::GnssFixAltitudeMslM);
+        changed(fix.fix_alt_hae_m, before.fix_alt_hae_m, ModelField::GnssFixAltitudeHaeM);
+        changed(fix.geoidal_separation_m, before.geoidal_separation_m, ModelField::GnssGeoidalSeparationM);
+        changed(fix.satellites_used, before.satellites_used, ModelField::GnssSatellitesUsed);
+        changed(fix.hdop, before.hdop, ModelField::GnssHdop);
+        changed(fix.declination_deg, before.declination_deg, ModelField::GnssDeclinationDeg);
+        changed(fix.dgps_age_s, before.dgps_age_s, ModelField::GnssDgpsAgeS);
+        changed(fix.dgps_station_id, before.dgps_station_id, ModelField::GnssDgpsStationId);
+        return true;
+    }
+
     void mark_changed(ModelField field, SourceId source_id, uint64_t now_us) {
         ++marked_change_count_;
         if (mark_observer_) {
@@ -234,10 +295,14 @@ public:
         uint16_t slot = UINT16_MAX;
         if (field == ModelField::AisTargetsObject && model_.ais.targets.last_slot >= 0)
             slot = static_cast<uint16_t>(model_.ais.targets.last_slot);
+        if (field == ModelField::GnssFixLatDeg || field == ModelField::GnssFixLonDeg ||
+            field == ModelField::GnssFixValid || field == ModelField::GnssFixAltitudeHaeM)
+            change.fix_lost = model_.gnss.fix.fix_valid.valid && !model_.gnss.fix.fix_valid.value;
         changes_.push(change, slot);
     }
 
 private:
+    FixHistory history_;
     Model model_{};
     ModelChangeQueue<QueueCapacity> changes_{};
     uint32_t sequence_ = 0;
