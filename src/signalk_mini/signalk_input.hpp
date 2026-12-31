@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <cmath>
 #include <map>
 #include <string>
@@ -66,12 +67,8 @@ public:
         if (context == "self") context = self_;
         if (self_.empty() || context.empty()) return false;
         for (JsonObjectConst update : root["updates"].as<JsonArrayConst>()) {
+            const auto suffix = device_suffix(update);
             const char* source = update["$source"] | (update["source"]["label"] | "remote");
-            std::string suffix;
-            if (!update["$source"].is<const char*>()) {
-                const auto device = update["source"]["src"];
-                if (!device.isNull()) suffix = ":" + device.as<std::string>();
-            }
             const char* time = update["timestamp"].as<const char*>();
             for (JsonObjectConst item : update["values"].as<JsonArrayConst>()) {
                 if (!item["value"].is<JsonVariantConst>() || !item["path"].is<const char*>()) continue;
@@ -88,10 +85,20 @@ private:
     uint64_t rejected_ = 0;
     std::string self_;
     int32_t own_mmsi_ = 0;
-    struct RemoteSource { SourceId id; std::string label; };
+    struct RemoteSource {
+        SourceId id;
+        std::string label;
+        // The last timestamp survives nulls, untimed samples and reconnects.
+        std::array<int64_t, quantity_count> latest{};
+    };
     // Keep the label and optional device separate even if either contains a colon.
     std::map<std::pair<std::string, std::string>, RemoteSource> sources_;
 
+    static std::string device_suffix(JsonVariantConst node) {
+        const auto device = node["source"]["src"];
+        if (node["$source"].is<const char*>() || device.isNull()) return {};
+        return ":" + device.as<std::string>();
+    }
     static std::string vessel(std::string context) {
         return context.compare(0, 8, "vessels.") == 0 ? context.substr(8) : context;
     }
@@ -102,7 +109,9 @@ private:
         return ship_data_model::midnight_us(y,m,d) + static_cast<int64_t>(seconds*1e6+0.5);
     }
     bool fresh(const char* time, int64_t utc) const {
-        const int64_t t = epoch(time);
+        return fresh(epoch(time), utc);
+    }
+    bool fresh(int64_t t, int64_t utc) const {
         return t >= 0 && t >= utc - max_age_us && t <= utc + future_slack_us;
     }
     void walk(JsonVariantConst node, const std::string& context, const std::string& path,
@@ -110,7 +119,8 @@ private:
         if (node["value"].is<JsonVariantConst>()) {
             const char* time = node["timestamp"].as<const char*>();
             if (path == signalk_path::NavigationPosition && (stale || !time)) { ++rejected_; return; }
-            apply(context, path, node["value"], node["$source"] | "remote", time, now, utc);
+            apply(context, path, node["value"], node["$source"] | (node["source"]["label"] | "remote"),
+                  time, now, utc, device_suffix(node));
             return;
         }
         for (JsonPairConst part : node.as<JsonObjectConst>()) {
@@ -281,7 +291,8 @@ private:
                const char* source, const char* time, uint64_t now, int64_t utc,
                const std::string& suffix = {}) {
         using namespace signalk_path;
-        if (time && !fresh(time,utc)) { ++rejected_; return; }
+        const int64_t measured = time ? epoch(time) : -1;
+        if (time && !fresh(measured, utc)) { ++rejected_; return; }
         if (strlen(source) + suffix.size() > 127) { ++rejected_; return; }
         const auto key = std::make_pair(std::string(source), suffix);
         auto it = sources_.find(key);
@@ -292,16 +303,23 @@ private:
             store_.receive_only(next);
         }
         const auto id = it->second.id;
-        if (context != self_) return traffic(context,path,value,id,now,time ? epoch(time) : -1);
-        if (auto* nav = store_.navigation()) {
-            if (!nav->admit(id)) { ++rejected_; return; }
-            nav->connection(id, LinkState::Connected, now);
-        }
+        if (context != self_) return traffic(context,path,value,id,now,measured);
+        auto accept = [&](Quantity q) {
+            auto& latest = it->second.latest[index_of(q)];
+            if (time && measured < latest) { ++rejected_; return false; }
+            if (auto* nav = store_.navigation()) {
+                if (!nav->admit(id)) { ++rejected_; return false; }
+                nav->connection(id, LinkState::Connected, now);
+            }
+            if (time) latest = measured;
+            return true;
+        };
         auto& model = store_.model();
         auto& fix = model.gnss.fix;
         if (path == NavigationPosition || path == NavigationGnssFixValid) {
             if (path == NavigationGnssFixValid && !value.isNull() && (!value.is<bool>() || value.as<bool>())) return;
             if (path == NavigationPosition && !value.isNull() && !coordinates(value)) { ++rejected_; return; }
+            if (!accept(Quantity::Position)) return;
             preserve_local(ModelField::GnssFixLatDeg, fix.fix_lat_deg.last_update_us);
             preserve_local(ModelField::GnssFixValid, fix.fix_valid.last_update_us);
             const auto before = fix;
@@ -324,16 +342,19 @@ private:
         }
         auto scalar = [&](auto& stamp, ModelField field, Quantity q, double scale) {
             using T = decltype(stamp.value);
+            if (!value.isNull()) {
+                if (!value.is<double>() || !std::isfinite(value.as<double>()*scale)) return;
+                if constexpr (std::is_integral<T>::value) {
+                    if (!value.is<T>() || value.as<T>() < 0) return;
+                }
+            }
+            if (!accept(q)) return;
             preserve_local(field, stamp.last_update_us);
             if (value.isNull()) {
                 if (auto* nav = store_.navigation()) nav->invalidate(id,q,now);
                 if (store_.source_id_for(field) != id) return;
                 stamp.valid = false;
             } else {
-                if (!value.is<double>() || !std::isfinite(value.as<double>()*scale)) return;
-                if constexpr (std::is_integral<T>::value) {
-                    if (!value.is<T>() || value.as<T>() < 0) return;
-                }
                 double sample = value.as<double>() * scale;
                 if (q == Quantity::ApparentWindDeg || q == Quantity::TrueWindAngleDeg)
                     sample = std::remainder(sample, 360.0);
@@ -368,6 +389,8 @@ private:
             }
             for (int code = 0; code <= 8; ++code) {
                 if (value != signalk_gnss_method_quality(code)) continue;
+                if (!accept(Quantity::FixQuality)) return;
+                preserve_local(ModelField::GnssFixQuality, fix.fix_quality.last_update_us);
                 fix.fix_quality.set(code, now);
                 store_.mark_changed(ModelField::GnssFixQuality, id, now);
                 break;
