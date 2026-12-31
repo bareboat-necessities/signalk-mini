@@ -34,9 +34,9 @@ def report(mmsi):
 
 
 def has_target(port, mmsi):
-    with contextlib.closing(http.client.HTTPConnection(HOST, port, timeout=2)) as http:
-        http.request("GET", "/signalk/v1/api/")
-        response = http.getresponse()
+    with contextlib.closing(http.client.HTTPConnection(HOST, port, timeout=2)) as conn:
+        conn.request("GET", "/signalk/v1/api/")
+        response = conn.getresponse()
         data = json.loads(response.read())
         assert response.status == 200, data
         return f"urn:mrn:imo:mmsi:{mmsi}" in data["vessels"]
