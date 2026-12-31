@@ -40,7 +40,9 @@ five-second timeout. Retry delay defaults to one second and is clamped to
 10 ms through 60 s. Reconnection drops partial messages, repeats discovery
 and REST and subscribes once on a fresh socket. Call `client.cancel()` on
 the owner thread to stop permanently, including during setup. Destruction
-also cancels. Keep the input and store alive until then. Inspect `failures()` for connection
+also cancels. With a threaded DNS backend, libcurl may let an outstanding
+system lookup finish independently of the closed handle. That lookup has
+no access to the store. Keep the input and store alive until client shutdown. Inspect `failures()` for connection
 failures and `input.rejected()` for rejected values.
 
 Discovery reads the Signal K v1 endpoints at the configured URL. It requires
@@ -75,7 +77,9 @@ selection but are excluded from publisher queues and server snapshots.
 Self measurements include `navigation.magneticVariation`, `magneticDeviation`,
 `rateOfTurn`, `attitude` (roll and pitch) and `verticalSpeed`, plus numeric
 `navigation.gnss` fields `methodQuality`, `fixType`, `horizontalDilution`,
-`horizontalAccuracy` and `satellites`. Angular values are radians on the wire.
+`horizontalAccuracy` and `satellites`. The decoder also accepts Mini's
+method quality strings for codes 0 through 8, including `GNSS Fix` (1).
+Angular values are radians on the wire.
 Own rate of turn becomes degrees per second. Relative wind uses
 `environment.wind.angleApparent` and `angleTrueWater`. The geographic paths
 are `directionTrue` and `directionMagnetic`. Speeds use `speedApparent`

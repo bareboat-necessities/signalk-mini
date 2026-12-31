@@ -169,6 +169,7 @@ public:
             else if (change.fix_lost && change.field != ModelField::GnssFixValid) continue;
             if (change.fix_lost && change.field == ModelField::GnssFixValid) mapped.boolean = false;
             if (!mapped_ok && !lost && !change.unavailable) continue;
+            if (mapped.object_kind == SignalKObjectKind::Attitude && !select_attitude(store_, receiver, mapped)) continue;
             const auto current = store_.receiver_for(change.field);
             const auto* own = current == receiver ? nullptr : store_.source_values().find(mapped.path, change.source_id, peer);
             if ((store_.remote(current.source) || (peer && current != receiver)) && !own && !change.fix_lost && !change.unavailable) continue;

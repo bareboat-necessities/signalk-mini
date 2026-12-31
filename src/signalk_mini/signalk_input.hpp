@@ -8,6 +8,7 @@
 #include "model_store.hpp"
 #include "source_value_recorder.hpp"
 #include "signalk_paths.hpp"
+#include "signalk_mapper.hpp"
 #include "units.hpp"
 
 namespace signalk_mini {
@@ -26,12 +27,12 @@ public:
     const std::string& self() const { return self_; }
     const std::string& label(SourceId id) const {
         static const std::string none;
-        for (const auto& entry : sources_) if (entry.second == id) return entry.first;
+        for (const auto& entry : sources_) if (entry.second.id == id) return entry.second.label;
         return none;
     }
     uint64_t rejected() const { return rejected_; }
     void disconnected(uint64_t now) {
-        for (const auto& entry : sources_) store_.disconnect(entry.second, now);
+        for (const auto& entry : sources_) store_.disconnect(entry.second.id, now);
     }
 
     bool initial(const std::string& json, uint64_t now, int64_t utc) {
@@ -63,15 +64,15 @@ public:
         if (self_.empty() || context.empty()) return false;
         for (JsonObjectConst update : root["updates"].as<JsonArrayConst>()) {
             const char* source = update["$source"] | (update["source"]["label"] | "remote");
-            std::string identity = source;
+            std::string suffix;
             if (!update["$source"].is<const char*>()) {
                 const auto device = update["source"]["src"];
-                if (!device.isNull()) identity += ":" + device.as<std::string>();
+                if (!device.isNull()) suffix = ":" + device.as<std::string>();
             }
             const char* time = update["timestamp"].as<const char*>();
             for (JsonObjectConst item : update["values"].as<JsonArrayConst>()) {
                 if (!item["value"].is<JsonVariantConst>() || !item["path"].is<const char*>()) continue;
-                apply(context, item["path"].as<const char*>(), item["value"], identity.c_str(), time, now, utc);
+                apply(context, item["path"].as<const char*>(), item["value"], source, time, now, utc, suffix);
             }
         }
         return true;
@@ -84,7 +85,9 @@ private:
     uint64_t rejected_ = 0;
     std::string self_;
     int32_t own_mmsi_ = 0;
-    std::map<std::string, SourceId> sources_;
+    struct RemoteSource { SourceId id; std::string label; };
+    // Keep the label and optional device separate even if either contains a colon.
+    std::map<std::pair<std::string, std::string>, RemoteSource> sources_;
 
     static std::string vessel(std::string context) {
         return context.compare(0, 8, "vessels.") == 0 ? context.substr(8) : context;
@@ -272,17 +275,20 @@ private:
     }
 
     void apply(const std::string& context, const std::string& path, JsonVariantConst value,
-               const char* source, const char* time, uint64_t now, int64_t utc) {
+               const char* source, const char* time, uint64_t now, int64_t utc,
+               const std::string& suffix = {}) {
         using namespace signalk_path;
         if (time && !fresh(time,utc)) { ++rejected_; return; }
-        if (strlen(source) > 127) { ++rejected_; return; }
-        auto it = sources_.find(source);
+        if (strlen(source) + suffix.size() > 127) { ++rejected_; return; }
+        const auto key = std::make_pair(std::string(source), suffix);
+        auto it = sources_.find(key);
         if (it == sources_.end()) {
             if (sources_.size() >= limit_) { ++rejected_; return; }
-            it = sources_.emplace(source, static_cast<SourceId>(first_ + sources_.size())).first;
-            store_.receive_only(it->second);
+            const auto next = static_cast<SourceId>(first_ + sources_.size());
+            it = sources_.emplace(key, RemoteSource{next, source + suffix}).first;
+            store_.receive_only(next);
         }
-        const auto id = it->second;
+        const auto id = it->second.id;
         if (context != self_) return traffic(context,path,value,id,now,time ? epoch(time) : -1);
         if (auto* nav = store_.navigation()) {
             if (!nav->admit(id)) { ++rejected_; return; }
@@ -352,7 +358,18 @@ private:
         else if (path == NavigationVerticalSpeed) scalar(fix.vertical_speed_m_s, ModelField::GnssVerticalSpeedMs, Quantity::VerticalSpeedMs, 1);
         else if (path == NavigationGnssHorizontalDilution) scalar(fix.hdop, ModelField::GnssHdop, Quantity::Hdop, 1);
         else if (path == NavigationGnssSatellites) scalar(fix.satellites_used, ModelField::GnssSatellitesUsed, Quantity::SatellitesUsed, 1);
-        else if (path == NavigationGnssMethodQuality) scalar(fix.fix_quality, ModelField::GnssFixQuality, Quantity::FixQuality, 1);
+        else if (path == NavigationGnssMethodQuality) {
+            if (!value.is<const char*>()) {
+                scalar(fix.fix_quality, ModelField::GnssFixQuality, Quantity::FixQuality, 1);
+                return;
+            }
+            for (int code = 0; code <= 8; ++code) {
+                if (value != signalk_gnss_method_quality(code)) continue;
+                fix.fix_quality.set(code, now);
+                store_.mark_changed(ModelField::GnssFixQuality, id, now);
+                break;
+            }
+        }
         else if (path == NavigationGnssFixType) scalar(fix.fix_type, ModelField::GnssFixType, Quantity::FixType, 1);
         else if (path == EnvironmentWindAngleTrueWater) scalar(model.wind.true_angle_deg, ModelField::WindTrueAngleDeg, Quantity::TrueWindAngleDeg, deg);
         else if (path == EnvironmentWindDirectionMagnetic) scalar(model.wind.truewind.direction_magnetic_deg, ModelField::WindTrueDirectionMagneticDeg, Quantity::TrueWindDirectionMagneticDeg, deg);

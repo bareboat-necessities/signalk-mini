@@ -84,6 +84,7 @@ void remote_instruments() {
     REQUIRE(in.initial(R"({"self":"boat","vessels":{"boat":{}}})",1,t));
     const std::string values = R"({"updates":[{"source":{"label":"gps","src":"5"},"values":[
         {"path":"navigation.position","value":{"latitude":40,"longitude":-70}},
+        {"path":"navigation.gnss.methodQuality","value":"GNSS Fix"},
         {"path":"navigation.gnss.satellites","value":9},{"path":"navigation.gnss.fixType","value":3},
         {"path":"navigation.gnss.horizontalDilution","value":0.8},{"path":"navigation.verticalSpeed","value":-2},
         {"path":"navigation.magneticVariation","value":-0.05235988},{"path":"navigation.magneticDeviation","value":0.05235988},
@@ -107,6 +108,10 @@ void remote_instruments() {
     verify(Q::VerticalSpeedMs,-2);
     verify(Q::SatellitesUsed,9);
     verify(Q::FixType,3);
+    verify(Q::FixQuality,1);
+    REQUIRE(in.delta(R"({"updates":[{"source":{"label":"gps:5"},"values":[
+        {"path":"navigation.attitude","value":null}]}]})",6,t));
+    REQUIRE(db.snapshot(6)[Q::PitchDeg].valid);
     verify(Q::Hdop,0.8);
     verify(Q::TrueWindAngleDeg,-3);
     verify(Q::TrueWindDirectionDeg,357);
@@ -119,6 +124,49 @@ void remote_instruments() {
     sample = db.snapshot(6000001);
     REQUIRE(!sample[Q::PitchDeg].valid && !sample[Q::VerticalSpeedMs].valid && !sample[Q::TrueWindAngleDeg].valid);
     REQUIRE(sample[Q::TrueWindDirectionDeg].valid && !db.pending_change_count());
+}
+
+void attitude_ownership() {
+    ModelStore<double> db;
+    SignalKInput<double> remote(db);
+    REQUIRE(remote.initial(R"({"self":"boat","vessels":{"boat":{}}})",1,0));
+    auto& imu = db.model().ins.imu;
+    imu.pitch_deg.set(10,2);
+    db.mark_changed(ModelField::ImuPitchDeg,{10,111},2);
+    imu.roll_deg.set(20,3);
+    db.mark_changed(ModelField::ImuRollDeg,{11,222},3);
+    ConnectorConfig connectors[2];
+    connectors[0].enabled = connectors[1].enabled = true;
+    SignalKMiniConfig cfg;
+    cfg.connectors = connectors;
+    cfg.connector_count = 2;
+    SignalKTypedModelView<double> view(db,cfg);
+    unsigned count = 0;
+    view.for_each_current_value([&](ModelField, const SignalKMappedValue<double>& m) {
+        if (m.object_kind != SignalKObjectKind::Attitude) return;
+        REQUIRE(m.source_id == 11 && m.peer == 222 && m.include_roll && !m.include_pitch);
+        ++count;
+    });
+    REQUIRE(count == 1);
+    SignalKFullModelWriter<double> writer;
+    char json[8192];
+    SignalKJsonStreamWriter out(json,sizeof json);
+    REQUIRE(writer.write_api_path(out,"sources/connector1-222",db,cfg) == SignalKModelWriteResult::Written);
+    REQUIRE(writer.write(json,sizeof json,db,cfg) > 0);
+    REQUIRE(std::string(json).find(R"("connector1-222":{)") != std::string::npos);
+    REQUIRE(remote.delta(R"({"updates":[{"values":[{"path":"navigation.attitude","value":{"roll":0.52}}]}]})",4,0));
+    SignalKPublisher<double> pub(db,cfg);
+    struct Sink {
+        std::string data;
+        void write_signal_k_delta(const char* bytes, size_t n) { data.append(bytes,n); }
+    } sink;
+    pub.publish_pending(sink);
+    REQUIRE(sink.data.find("pitch") != std::string::npos && sink.data.find("roll") == std::string::npos);
+    sink.data.clear();
+    pub.publish_current(sink,0,true);
+    REQUIRE(sink.data.find("pitch") != std::string::npos && sink.data.find("roll") == std::string::npos);
+    REQUIRE(writer.write(json,sizeof json,db,cfg) > 0);
+    REQUIRE(std::string(json).find("pitch") != std::string::npos && std::string(json).find("roll") == std::string::npos);
 }
 
 void blocked(const char* url, const char* marker) {
@@ -204,6 +252,7 @@ int main(int argc, char** argv) {
     struct Cleanup { ~Cleanup() { curl_global_cleanup(); } } cleanup;
     if (argc == 4) { blocked(argv[1],argv[3]); return 0; }
     issue_replay();
+    attitude_ownership();
     traffic_replay<float>();
     traffic_replay<double>();
     remote_instruments<float>();

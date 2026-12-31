@@ -409,8 +409,8 @@ private:
         if (kind == SignalKObjectKind::Attitude) {
             const auto& imu = model.ins.imu;
             if (!imu.roll_deg.valid && !imu.pitch_deg.valid) return false;
-            set_rad(object, "roll", imu.roll_deg);
-            set_rad(object, "pitch", imu.pitch_deg);
+            if (value.include_roll) set_rad(object, "roll", imu.roll_deg);
+            if (value.include_pitch) set_rad(object, "pitch", imu.pitch_deg);
             return true;
         }
         if (kind == SignalKObjectKind::Current) {

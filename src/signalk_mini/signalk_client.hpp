@@ -115,6 +115,8 @@ private:
     void configure(CURL* handle, const std::string& url) {
         curl_easy_setopt(handle, CURLOPT_URL, url.c_str());
         curl_easy_setopt(handle, CURLOPT_NOSIGNAL, 1L);
+        // Closing a request must not join a still-blocked system resolver.
+        curl_easy_setopt(handle, CURLOPT_QUICK_EXIT, 1L);
         curl_easy_setopt(handle, CURLOPT_TIMEOUT_MS, endpoint_.timeout_ms);
         if (!endpoint_.bearer_token.empty()) {
             curl_easy_setopt(handle, CURLOPT_HTTPAUTH, static_cast<long>(CURLAUTH_BEARER));

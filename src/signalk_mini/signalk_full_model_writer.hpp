@@ -388,9 +388,9 @@ private:
                               const SignalKMiniConfig& config) const {
         if (!out.append_char('{')) return false;
         bool first = true;
-        auto write_source = [&](SourceId source_id, const char* label, const char* type) -> bool {
+        auto write_source = [&](SourceId source_id, const char* label, const char* type, uint64_t peer = 0) -> bool {
             char key[40];
-            if (!view.source_key(source_id, key, sizeof(key))) return false;
+            if (!view.source_key(source_id, key, sizeof(key), peer)) return false;
             if (!first && !out.append_char(',')) return false;
             first = false;
             return out.append_quoted(key) && out.append_char(':') && write_source_value(out, label, type);
@@ -401,7 +401,14 @@ private:
             const ConnectorConfig& connector = config.connectors[i];
             if (!connector.enabled) continue;
             const SourceId source_id = static_cast<SourceId>(FirstConnectorSourceId + i);
-            if (!write_source(source_id, view.source_label(source_id), connector_type(connector.protocol.kind))) return false;
+            const char* type = connector_type(connector.protocol.kind);
+            const char* label = view.source_label(source_id);
+            if (!write_source(source_id, label, type)) return false;
+            bool ok = true;
+            view.store().for_each_peer(source_id, [&](uint64_t peer) {
+                if (ok) ok = write_source(source_id, label, type, peer);
+            });
+            if (!ok) return false;
         }
         return out.append_char('}');
     }
@@ -420,7 +427,11 @@ private:
             const ConnectorConfig& connector = config.connectors[i];
             if (!connector.enabled) continue;
             const SourceId source_id = static_cast<SourceId>(FirstConnectorSourceId + i);
-            if (!view.source_key(source_id, key, sizeof(key)) || strcmp(path, key) != 0) continue;
+            bool found = view.source_key(source_id, key, sizeof(key)) && strcmp(path, key) == 0;
+            if (!found) view.store().for_each_peer(source_id, [&](uint64_t peer) {
+                if (view.source_key(source_id, key, sizeof(key), peer) && strcmp(path, key) == 0) found = true;
+            });
+            if (!found) continue;
             return write_source_value(out, view.source_label(source_id), connector_type(connector.protocol.kind))
                 ? SignalKModelWriteResult::Written : SignalKModelWriteResult::WriteFailed;
         }
