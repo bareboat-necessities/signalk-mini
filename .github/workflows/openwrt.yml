@@ -30,6 +30,13 @@ jobs:
           key: sdk-24.10.5-${{ runner.arch }}-${{ strategy.job-index }}-${{ hashFiles('packaging/openwrt/targets') }}
       - name: Verify and unpack SDK, ImageBuilder and libraries
         run: bash ci/openwrt.sh ${{ matrix.target }} prepare
+      - uses: actions/cache@v4
+        with:
+          path: |
+            build-router/sdk/dl/
+            build-router/ib/dl/*.ipk
+            !build-router/ib/dl/signalk-mini_*.ipk
+          key: deps-openwrt-24.10.5-${{ runner.arch }}-${{ strategy.job-index }}-${{ hashFiles('packaging/openwrt/targets', 'ci/openwrt.sh') }}
       - id: package
         name: Cross-compile and verify installation
         shell: bash
