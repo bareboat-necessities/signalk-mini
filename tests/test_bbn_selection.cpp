@@ -102,6 +102,20 @@ int main() {
     }
     {
         Rig r;
+        r.nav.set_priority(10,100);
+        require(r.f.send(a,10));
+        require(r.read()[Q::Position].valid);
+        r.f.input.disconnect(10);
+        require(!r.read()[Q::Position].valid);
+        require(r.f.send("GPGGA,123520,4800.000,N,01131.000,E,1,08,0.9,30,M,0,M,,",10));
+        require(r.f.send(b,11));
+        const auto s = r.read();
+        check(s[Q::Position].valid && s[Q::Position].source == 10 && near(s[Q::Position].value,48) &&
+              r.nav.status(10).connection == LinkState::Connected && !s[Q::SpeedOverGroundKn].valid,
+              "Default peer reconnects with configured priority and no stale motion");
+    }
+    {
+        Rig r;
         for (size_t i = 1; i <= r.nav.SourceLimit; ++i) require(r.f.send(a,10,'$',i));
         require(!r.f.send(b,10,'$',99));
         check(r.read().source_overflows == 1 && r.read()[Q::Position].peer == r.nav.SourceLimit,

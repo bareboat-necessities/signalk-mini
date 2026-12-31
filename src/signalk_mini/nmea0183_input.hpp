@@ -180,11 +180,19 @@ public:
         if (!parser_.parse_span(token->text, sentence, validate_checksum)) return invalid();
 
         const NmeaSentenceId sentence_id = classify_nmea_sentence_id(sentence);
-        if (store_.navigation() && !store_.navigation()->admit(source_id)) return false;
+        auto* nav = store_.navigation();
+        if (nav && !nav->admit(source_id)) return false;
+        auto apply = [&] {
+            if (!rx_.apply_sentence(sentence, store_.model(), now_us, source)) return false;
+            // Native callers can resume a retained receiver without a transport callback.
+            if (nav && !peer && nav->status(source_id).connection == LinkState::Disconnected)
+                nav->connection(source_id, LinkState::Connected, now_us);
+            return true;
+        };
         if ((sentence_id >= NmeaSentenceId::RMC && sentence_id <= NmeaSentenceId::GSA) ||
             nmea_sentence_code(sentence) == nmea_sentence_code('R','M','A')) {
             const auto before = store_.model().gnss.fix;
-            if (!rx_.apply_sentence(sentence, store_.model(), now_us, source)) return invalid();
+            if (!apply()) return invalid();
             if (store_.commit_fix(before, source_id, now_us, sentence_id == NmeaSentenceId::VTG) && sentence_id == NmeaSentenceId::GSA)
                 mark_changed_from_sentence(sentence_id, sentence, source_id, now_us);
             return true;
@@ -202,8 +210,7 @@ public:
         const auto own_before = store_.model().ais.own_vessel.mmsi;
         const auto targets_before = store_.model().ais.targets.sequence;
         const uint32_t decoded_before = rx_.seatalk_receiver().decoded_count();
-        const bool applied = rx_.apply_sentence(sentence, store_.model(), now_us, source);
-        if (!applied) return invalid();
+        if (!apply()) return invalid();
 
         // A fragment or a position report need not contain any safety data.
         // Announcing an absent safety object makes the REST snapshot unwritable.
