@@ -152,7 +152,7 @@ public:
                 const auto& table = store_.model().ais.targets;
                 if (slot != UINT16_MAX) {
                     if (slot < table.slots() && table.targets[slot].input_id == change.source_id)
-                        publish_ais_target(sink, frame, timestamp, source_label, slot, nullptr);
+                        publish_ais_target(sink, frame, timestamp, source_label, slot, nullptr, change.ais_position);
                     continue;
                 }
                 for (size_t i = 0; i < table.slots(); ++i) {
@@ -470,7 +470,7 @@ private:
                             const char* timestamp,
                             const char* source_label,
                             size_t slot,
-                            const SignalKTypedModelView<Real>* current_view) {
+                            const SignalKTypedModelView<Real>* current_view, bool position_pending = true) {
         const auto& target = store_.model().ais.targets.targets[slot];
         if (!target.occupied || (current_view && !current_view->ais_target_is_current(target)) ||
             !target.mmsi.valid || !is_vessel_mmsi(target.mmsi.value)) return true;
@@ -494,7 +494,7 @@ private:
                 return out.append_raw("\"mmsi\":") && out.append_quoted(mmsi) && out.append_char('}');
             })) return false;
         const bool live = !target.stale && (current_view ? current_view->timestamp_current(target.last_position_update_us)
-                                                         : target.last_position_update_us == target.last_seen_us);
+                                                         : position_pending);
         if (live && target.latitude_deg.valid && target.longitude_deg.valid &&
             !add("navigation.position", [&](SignalKJsonStreamWriter& out) {
                 return out.append_raw("{\"latitude\":") && out.append_real(target.latitude_deg.value) &&

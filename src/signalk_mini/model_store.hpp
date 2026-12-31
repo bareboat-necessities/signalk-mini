@@ -17,12 +17,13 @@ inline uint32_t model_change_timestamp_ms(uint64_t now_us) {
 struct ModelChange {
     ModelField field = ModelField::None;
     SourceId source_id = 0;
-    bool fix_lost = false;
+    bool fix_lost : 1;
+    bool ais_position : 1;
     uint32_t timestamp_ms = 0;
     uint32_t sequence = 0;
-    ModelChange() = default;
+    ModelChange() : fix_lost(false), ais_position(false) {}
     ModelChange(ModelField field_, SourceId id, uint32_t ms, uint32_t seq)
-        : field(field_), source_id(id), timestamp_ms(ms), sequence(seq) {}
+        : field(field_), source_id(id), fix_lost(false), ais_position(false), timestamp_ms(ms), sequence(seq) {}
 };
 
 template<size_t Capacity>
@@ -78,6 +79,7 @@ private:
             ModelChange& existing = items_[index];
             if (existing.field == change.field && existing.source_id == change.source_id && slots_[index] == slot) {
                 existing.fix_lost = change.fix_lost;
+                existing.ais_position |= change.ais_position;
                 existing.timestamp_ms = change.timestamp_ms;
                 existing.sequence = change.sequence;
                 ++coalesced_count_;
@@ -306,6 +308,8 @@ public:
         if (field == ModelField::GnssFixLatDeg || field == ModelField::GnssFixLonDeg ||
             field == ModelField::GnssFixValid || field == ModelField::GnssFixAltitudeHaeM)
             change.fix_lost = model_.gnss.fix.fix_valid.valid && !model_.gnss.fix.fix_valid.value;
+        if (slot < model_.ais.targets.slots())
+            change.ais_position = model_.ais.targets.targets[slot].last_position_update_us == now_us;
         changes_.push(change, slot);
     }
 
