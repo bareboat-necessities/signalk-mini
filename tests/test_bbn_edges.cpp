@@ -104,6 +104,28 @@ void motion_replay() {
 }
 
 template<class Real>
+void reacquire_position() {
+    NavigationState<Real> nav;
+    ReplayFeed<Real> f;
+    f.store.set_navigation(&nav);
+    require(f.send("GPGGA,123520,4800.000,N,01131.000,E,1,08,0.9,30,M,0,M,,"));
+    f.now += 5000000;
+    require(f.send("GPVTG,90,T,,M,3,N,5.56,K"));
+    const auto before = f.store.snapshot(f.now);
+    require(!before[Q::Position].valid && before[Q::SpeedOverGroundKn].independent);
+    require(f.send("GPGGA,123527,4800.000,N,01131.000,E,1,08,0.9,30,M,0,M,,"));
+    const auto fixed = f.store.snapshot(f.now);
+    require(fixed[Q::Position].valid);
+    require(f.send("GPGGA,123528,,,,,0,00,,,,,,,"));
+    const auto lost = f.store.snapshot(f.now);
+    for (auto q : {Q::SpeedOverGroundKn, Q::CourseTrueDeg}) {
+        check(fixed[q].valid && !fixed[q].independent && fixed[q].revision == before[q].revision &&
+              fixed[q].received_us == before[q].received_us && !lost[q].valid,
+              "Fresh standalone VTG joins a reacquired fix until explicit loss");
+    }
+}
+
+template<class Real>
 void same_tick() {
     NavigationState<Real> nav;
     ReplayFeed<Real> f;
@@ -150,6 +172,7 @@ void run() {
     replay<Real>();
     chart_replay<Real>();
     motion_replay<Real>();
+    reacquire_position<Real>();
     same_tick<Real>();
 }
 

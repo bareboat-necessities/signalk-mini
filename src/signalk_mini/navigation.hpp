@@ -147,7 +147,7 @@ public:
             s->data[index_of(q)].valid = false;
             s->status.last_input_us = now;
             if (q == Quantity::Position) {
-                clear_fix_fields(*s);
+                clear_fix_fields(*s, now);
             }
             emit(NavigationEventKind::Loss, id, now, q);
         }
@@ -281,10 +281,14 @@ private:
                q == Quantity::FixQuality || q == Quantity::FixType || q == Quantity::Hdop ||
                q == Quantity::SatellitesUsed;
     }
-    static void clear_fix_fields(Receiver& s) {
+    void clear_fix_fields(Receiver& s, uint64_t now, bool reacquiring = false) {
         for (size_t i = 0; i < quantity_count; ++i) {
             const auto q = static_cast<Quantity>(i);
-            if (fix_field(q) && !(motion(q) && s.independent_motion)) s.data[i].valid = false;
+            if (!fix_field(q)) continue;
+            auto& v = s.data[i];
+            if (motion(q) && (s.independent_motion ||
+                (reacquiring && v.independent && v.age_us(now) <= lifetime_[i]))) continue;
+            v.valid = false;
         }
     }
     const Receiver* find(ReceiverId id) const {
@@ -309,8 +313,8 @@ private:
         auto& v = s->data[i];
         if (!v.valid || v.age_us(now) > lifetime_[i]) s->since[i] = now;
         if (q == Quantity::Position) {
-            if (v.valid && v.age_us(now) > lifetime_[i]) clear_fix_fields(*s);
-            // A VTG received before the first fix now belongs to that fix.
+            if (v.valid && v.age_us(now) > lifetime_[i]) clear_fix_fields(*s, now, true);
+            // Standalone VTG now belongs to the acquired fix. Keep its receipt.
             s->data[index_of(Quantity::SpeedOverGroundKn)].independent = false;
             s->data[index_of(Quantity::CourseTrueDeg)].independent = false;
         } else if (standalone && motion(q)) {
