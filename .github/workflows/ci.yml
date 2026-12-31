@@ -83,3 +83,28 @@ jobs:
             --library modules/seatalk \
             --library modules/ubx \
             mcu/signalk-esp32s3
+
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build offline C++17 library example
+        run: |
+          cmake -S . -B offline -DSIGNALK_MINI_DAEMON=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build offline --config Debug
+          ctest --test-dir offline -C Debug --output-on-failure
+          cmake --install offline --config Debug --prefix "${{ github.workspace }}/prefix"
+      - name: Consume installed targets with C++20
+        run: |
+          cmake -S examples/native -B installed -DCMAKE_PREFIX_PATH="${{ github.workspace }}/prefix"
+          cmake --build installed --config Debug
+          ctest --test-dir installed -C Debug --output-on-failure
+      - name: Consume source targets with C++20
+        run: |
+          cmake -S examples/native -B embedded -DMINI_SOURCE="${{ github.workspace }}"
+          cmake --build embedded --config Debug
+          ctest --test-dir embedded -C Debug --output-on-failure

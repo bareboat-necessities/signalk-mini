@@ -1,16 +1,14 @@
 cmake_minimum_required(VERSION 3.16)
 project(signalk-mini VERSION 0.1.0 LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 17)
+if(NOT DEFINED CMAKE_CXX_STANDARD)
+  set(CMAKE_CXX_STANDARD 17)
+endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(SIGNALK_MINI_STRICT_WARNINGS "Build project code with -Wall -Wextra -Werror" OFF)
 option(SIGNALK_MINI_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
-
-include(FetchContent)
-FetchContent_Declare(ArduinoJson GIT_REPOSITORY https://github.com/bblanchon/ArduinoJson.git GIT_TAG v7.4.3)
-FetchContent_MakeAvailable(ArduinoJson)
 
 if(SIGNALK_MINI_STRICT_WARNINGS)
   add_compile_options(-Wall -Wextra -Werror)
@@ -20,26 +18,96 @@ if(SIGNALK_MINI_SANITIZE)
   add_link_options(-fsanitize=address,undefined)
 endif()
 
-find_package(PkgConfig REQUIRED)
-find_package(Threads REQUIRED)
-pkg_check_modules(LIBEVENT REQUIRED libevent)
-pkg_check_modules(LIBCONFIG REQUIRED libconfig)
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
 
+set(_standalone OFF)
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+  set(_standalone ON)
+  include(CTest)
+endif()
+set(_linux_default OFF)
+if(_standalone AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(_linux_default ON)
+endif()
+option(SIGNALK_MINI_DAEMON "Build the Linux server and integration tests" ${_linux_default})
+option(SIGNALK_MINI_TRANSPORT "Build Linux connector transport" ${SIGNALK_MINI_DAEMON})
+option(SIGNALK_MINI_JSON "Enable GPSD and Signal K publishing" ${SIGNALK_MINI_TRANSPORT})
+option(SIGNALK_MINI_EXAMPLE "Build the offline example" ${_standalone})
+if(SIGNALK_MINI_DAEMON)
+  set(SIGNALK_MINI_TRANSPORT ON)
+endif()
+if(SIGNALK_MINI_TRANSPORT)
+  set(SIGNALK_MINI_JSON ON)
+endif()
+
+set(package_dir "${CMAKE_INSTALL_LIBDIR}/cmake/SignalKMini")
+function(mini_component name source group)
+  add_library(signalk_mini_${name} INTERFACE)
+  add_library(SignalKMini::${name} ALIAS signalk_mini_${name})
+  set_target_properties(signalk_mini_${name} PROPERTIES EXPORT_NAME ${name})
+  target_compile_features(signalk_mini_${name} INTERFACE cxx_std_17)
+  target_include_directories(signalk_mini_${name} INTERFACE
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/${source}>"
+    "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+  target_link_libraries(signalk_mini_${name} INTERFACE ${ARGN})
+  install(TARGETS signalk_mini_${name} EXPORT ${group})
+  if(NOT name STREQUAL "publishing")
+    install(DIRECTORY "${source}/" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}" FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h")
+  endif()
+endfunction()
+
+mini_component(model modules/data-model/src SignalKMiniTargets)
+mini_component(store src SignalKMiniTargets signalk_mini_model)
+mini_component(seatalk modules/seatalk/src SignalKMiniTargets signalk_mini_store)
+mini_component(nmea0183 modules/nmea0183/src SignalKMiniTargets signalk_mini_seatalk)
+mini_component(ubx modules/ubx/src SignalKMiniTargets signalk_mini_store)
+install(EXPORT SignalKMiniTargets NAMESPACE SignalKMini:: DESTINATION "${package_dir}")
+
+if(SIGNALK_MINI_JSON)
+  if(NOT TARGET ArduinoJson)
+    find_package(ArduinoJson 7 CONFIG QUIET)
+  endif()
+  if(NOT TARGET ArduinoJson)
+    include(FetchContent)
+    FetchContent_Declare(ArduinoJson GIT_REPOSITORY https://github.com/bblanchon/ArduinoJson.git GIT_TAG v7.4.3)
+    FetchContent_MakeAvailable(ArduinoJson)
+  endif()
+  mini_component(gpsd modules/gpsd/src SignalKMiniJsonTargets signalk_mini_store ArduinoJson)
+  mini_component(publishing src SignalKMiniJsonTargets signalk_mini_store ArduinoJson)
+  install(EXPORT SignalKMiniJsonTargets NAMESPACE SignalKMini:: DESTINATION "${package_dir}")
+endif()
+
+if(SIGNALK_MINI_TRANSPORT)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(LIBEVENT REQUIRED IMPORTED_TARGET libevent)
+  mini_component(transport modules/async-event-loop/src SignalKMiniTransportTargets
+    signalk_mini_nmea0183 signalk_mini_ubx signalk_mini_gpsd PkgConfig::LIBEVENT)
+  install(EXPORT SignalKMiniTransportTargets NAMESPACE SignalKMini:: DESTINATION "${package_dir}")
+endif()
+
+configure_package_config_file(cmake/SignalKMiniConfig.cmake.in
+  "${CMAKE_CURRENT_BINARY_DIR}/SignalKMiniConfig.cmake" INSTALL_DESTINATION "${package_dir}")
+write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/SignalKMiniConfigVersion.cmake"
+  COMPATIBILITY SameMinorVersion ARCH_INDEPENDENT)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/SignalKMiniConfig.cmake"
+              "${CMAKE_CURRENT_BINARY_DIR}/SignalKMiniConfigVersion.cmake" DESTINATION "${package_dir}")
+
+if(SIGNALK_MINI_EXAMPLE)
+  add_executable(mini_offline examples/native/main.cpp)
+  target_link_libraries(mini_offline PRIVATE SignalKMini::nmea0183 SignalKMini::ubx)
+  if(_standalone AND BUILD_TESTING)
+    add_test(NAME mini_offline COMMAND mini_offline)
+  endif()
+endif()
+
+if(NOT SIGNALK_MINI_DAEMON)
+  return()
+endif()
+find_package(Threads REQUIRED)
+pkg_check_modules(LIBCONFIG REQUIRED libconfig)
 add_library(signalk_mini_core INTERFACE)
-target_include_directories(signalk_mini_core INTERFACE
-  src
-  modules/async-event-loop/src
-  modules/data-model/src
-  modules/nmea0183/src
-  modules/seatalk/src
-  modules/ubx/src
-  modules/gpsd/src
-  ${LIBEVENT_INCLUDE_DIRS}
-)
-target_compile_features(signalk_mini_core INTERFACE cxx_std_17)
-target_link_directories(signalk_mini_core INTERFACE ${LIBEVENT_LIBRARY_DIRS})
-target_link_libraries(signalk_mini_core INTERFACE ArduinoJson ${LIBEVENT_LIBRARIES})
-target_compile_options(signalk_mini_core INTERFACE ${LIBEVENT_CFLAGS_OTHER})
+target_link_libraries(signalk_mini_core INTERFACE signalk_mini_transport signalk_mini_publishing)
 
 add_executable(signalk-mini linux/main.cpp)
 target_include_directories(signalk-mini PRIVATE ${LIBCONFIG_INCLUDE_DIRS})
@@ -47,8 +115,7 @@ target_link_directories(signalk-mini PRIVATE ${LIBCONFIG_LIBRARY_DIRS})
 target_compile_options(signalk-mini PRIVATE ${LIBCONFIG_CFLAGS_OTHER})
 target_link_libraries(signalk-mini PRIVATE signalk_mini_core ${LIBCONFIG_LIBRARIES})
 
-include(CTest)
-if(BUILD_TESTING)
+if(_standalone AND BUILD_TESTING)
   function(add_signalk_mini_test target source)
     add_executable(${target} ${source})
     target_link_libraries(${target} PRIVATE signalk_mini_core)
@@ -72,7 +139,7 @@ if(BUILD_TESTING)
   add_signalk_mini_test(test_fix_replay tests/test_fix_replay.cpp)
   add_signalk_mini_test(test_navigation_snapshot tests/test_navigation_snapshot.cpp)
   add_signalk_mini_test(test_linux_default_config tests/test_linux_default_config.cpp)
-  target_compile_definitions(test_linux_default_config PRIVATE SIGNALK_MINI_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+  target_compile_definitions(test_linux_default_config PRIVATE SIGNALK_MINI_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 
   add_executable(test_linux_default_config_startup tests/test_linux_default_config_startup.cpp)
   target_link_libraries(test_linux_default_config_startup PRIVATE Threads::Threads)

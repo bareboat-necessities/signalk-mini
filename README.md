@@ -400,3 +400,5 @@ expiry and eviction callbacks. Avoid reentry. Call
 `ais_mark_targets_stale_older_than` and `ais_expire_targets_older_than`
 with monotonic cutoffs appropriate to the application. Position age and
 static report age are independent. VDO updates the own vessel separately.
+
+See the [native C++ library guide](docs/native.md) for offline parsing, CMake targets and licensing status.
