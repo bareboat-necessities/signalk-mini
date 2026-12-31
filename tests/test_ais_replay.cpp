@@ -11,7 +11,35 @@ static std::string position_report(unsigned mmsi) {
     }
     return "AIVDM,1,1,,A," + payload + ",0";
 }
+static std::string unavailable_longitude(unsigned mmsi) {
+    auto report = position_report(mmsi);
+    const auto start = report.find(",A,") + 3;
+    // AIS class A longitudes at 181 degrees mean unavailable.
+    for (unsigned i=0; i<28; ++i) {
+        const auto bit = 61 + i;
+        char& c = report[start + bit/6];
+        unsigned v = c - (c >= 96 ? 56 : 48);
+        v |= ((108600000u >> (27-i)) & 1u) << (5-bit%6);
+        c = static_cast<char>(v + (v < 40 ? 48 : 56));
+    }
+    return report;
+}
+
 int main() {
+    {
+        Feed f;
+        auto& table = f.store.model().ais.targets;
+        require(f.send(position_report(234567890),10,'!'));
+        const auto receipt = f.now;
+        require(f.send(unavailable_longitude(234567891),10,'!'));
+        const auto& missing = table.targets[table.find(234567891)];
+        check(!missing.longitude_deg.valid && !missing.latitude_deg.valid && !missing.last_position_update_us,
+              "A partial report cannot borrow another vessel's coordinates");
+        require(f.send(unavailable_longitude(234567890),10,'!'));
+        const auto& old = table.targets[table.find(234567890)];
+        check(old.last_position_update_us == receipt && old.last_seen_us == f.now,
+              "Unavailable coordinates cannot refresh an existing target's position age");
+    }
     {
         // Type 5 fixture from tests/test_nmea_ais_interleaved.cpp, split across input IDs.
         Feed f;
@@ -93,4 +121,3 @@ int main() {
     }
     return risks ? 1 : 0;
 }
-
