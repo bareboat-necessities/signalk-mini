@@ -187,11 +187,20 @@ public:
         const auto previous_heading_deg = store_.model().ins.imu.heading_deg;
         const uint32_t sky_view_sequence_before = store_.model().gnss.sky_view.sequence;
 
+        const auto safety_before = store_.model().ais.safety_text.mmsi.revision;
+        const auto own_before = store_.model().ais.own_vessel.mmsi;
         const auto targets_before = store_.model().ais.targets.sequence;
         const uint32_t decoded_before = rx_.seatalk_receiver().decoded_count();
         const bool applied = rx_.apply_sentence(sentence, store_.model(), now_us, source);
         if (!applied) return invalid();
 
+        // A fragment or a position report need not contain any safety data.
+        // Announcing an absent safety object makes the REST snapshot unwritable.
+        if (safety_before != store_.model().ais.safety_text.mmsi.revision)
+            mark(ModelField::AisSafetyObject, source_id, now_us);
+        if (own_before.revision != store_.model().ais.own_vessel.mmsi.revision ||
+            own_before.value != store_.model().ais.own_vessel.mmsi.value)
+            mark(ModelField::AisOwnVesselObject, source_id, now_us);
         if (sentence_id == NmeaSentenceId::VDM && targets_before != store_.model().ais.targets.sequence)
             mark(ModelField::AisTargetsObject, source_id, now_us);
         if (magnetic_heading_only) {
@@ -300,8 +309,8 @@ private:
         case NmeaSentenceId::TPC:
         case NmeaSentenceId::TPR:
         case NmeaSentenceId::TPT: mark_trawl(source_id, now_us); break;
-        case NmeaSentenceId::VDM: mark(ModelField::AisSafetyObject, source_id, now_us); break;
-        case NmeaSentenceId::VDO: mark(ModelField::AisOwnVesselObject, source_id, now_us); break;
+        case NmeaSentenceId::VDM:
+        case NmeaSentenceId::VDO: break;
         case NmeaSentenceId::ABK:
         case NmeaSentenceId::ADS:
         case NmeaSentenceId::AGA:
