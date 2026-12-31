@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run inside a native Trixie build container.
 set -euo pipefail
+umask 022
 arch=$(dpkg --print-architecture)
 version=$(sed -n 's/^version=//p' library.properties)
 name=signalk-mini-$version-linux-$arch

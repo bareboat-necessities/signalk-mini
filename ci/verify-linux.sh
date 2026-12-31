@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Mount only dist and the verification scripts into a fresh trixie container.
 set -euo pipefail
+umask 022
 cd /dist
 for sum in *.sha256; do sha256sum -c "$sum"; done
 arch=$(dpkg --print-architecture)

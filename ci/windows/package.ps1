@@ -6,6 +6,8 @@ $stage = "$PWD/build-stage"
 $prefix = "$PWD/build-release/vcpkg_installed/x64-windows"
 $baseline = (Get-Content ci/windows/vcpkg.json -Raw | ConvertFrom-Json)."builtin-baseline"
 git -C $env:VCPKG_INSTALLATION_ROOT fetch origin $baseline
+git -C $env:VCPKG_INSTALLATION_ROOT checkout --detach $baseline
+& "$env:VCPKG_INSTALLATION_ROOT/bootstrap-vcpkg.bat" -disableMetrics
 cmake --preset release "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
     "-DVCPKG_MANIFEST_DIR=$PWD/ci/windows" -DVCPKG_MANIFEST_MODE=ON -DVCPKG_TARGET_TRIPLET=x64-windows
 cmake --build build-release -j 3
