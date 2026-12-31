@@ -74,14 +74,10 @@ void mark_seatalk_changes(ModelStore<Real, QueueCapacity>& store,
         break;
 
     case Kind::position_latitude:
-        store.mark_changed(ModelField::GnssFixLatDeg, source_id, now_us);
-        break;
-
     case Kind::position_longitude:
-        store.mark_changed(ModelField::GnssFixLonDeg, source_id, now_us);
         break;
-
     case Kind::position_lat_lon:
+        store.mark_changed(ModelField::GnssFixValid, source_id, now_us);
         store.mark_changed(ModelField::GnssFixLatDeg, source_id, now_us);
         store.mark_changed(ModelField::GnssFixLonDeg, source_id, now_us);
         break;

@@ -137,6 +137,7 @@ if(_standalone AND BUILD_TESTING)
   add_signalk_mini_test(test_units_timestamp tests/test_units_timestamp.cpp)
   add_signalk_mini_test(test_coordinate_precision tests/test_coordinate_precision.cpp)
   add_signalk_mini_test(test_fix_replay tests/test_fix_replay.cpp)
+  add_signalk_mini_test(test_navigation_snapshot tests/test_navigation_snapshot.cpp)
   add_signalk_mini_test(test_linux_default_config tests/test_linux_default_config.cpp)
   target_compile_definitions(test_linux_default_config PRIVATE SIGNALK_MINI_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 

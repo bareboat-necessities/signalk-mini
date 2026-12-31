@@ -334,6 +334,8 @@ private:
     }
 
     void on_connector_tcp_connected(size_t index, async_event_loop::ITcpConnection& connection) {
+        if (store_.navigation()) store_.navigation()->connection(static_cast<SourceId>(FirstConnectorSourceId + index),
+                                                               LinkState::Connected, loop_.clock().micros());
         ConnectorRuntimeSlot& slot = connector_slot(index);
         slot.reconnect_delay_ms = slot.config.reconnect.initial_delay_ms;
         reset_connector_binary_stream(index);
@@ -353,6 +355,8 @@ private:
     }
 
     void on_connector_tcp_disconnected(size_t index) {
+        if (store_.navigation()) store_.navigation()->connection(static_cast<SourceId>(FirstConnectorSourceId + index),
+                                                               LinkState::Disconnected, loop_.clock().micros());
         nmea_.disconnect(static_cast<SourceId>(FirstConnectorSourceId + index));
 #if !defined(ARDUINO)
         ConnectorRuntimeSlot& slot = connector_slot(index);

@@ -165,16 +165,20 @@ public:
         rx_.select_stream(source_id, peer);
         const nmea0183_connector::NmeaTokenizeResult tokens = nmea0183_connector::tokenize_nmea_line(line);
         const nmea0183_connector::NmeaToken* token = tokens.first_sentence();
-        if (!token) return false;
+        auto invalid = [&] {
+            if (store_.navigation()) store_.navigation()->error(source_id, now_us);
+            return false;
+        };
+        if (!token) return invalid();
 
         nmea0183_connector::NmeaSentence sentence;
-        if (!parser_.parse_span(token->text, sentence, validate_checksum)) return false;
+        if (!parser_.parse_span(token->text, sentence, validate_checksum)) return invalid();
 
         const NmeaSentenceId sentence_id = classify_nmea_sentence_id(sentence);
         if ((sentence_id >= NmeaSentenceId::RMC && sentence_id <= NmeaSentenceId::GSA) ||
             nmea_sentence_code(sentence) == nmea_sentence_code('R','M','A')) {
             const auto before = store_.model().gnss.fix;
-            if (!rx_.apply_sentence(sentence, store_.model(), now_us, source)) return false;
+            if (!rx_.apply_sentence(sentence, store_.model(), now_us, source)) return invalid();
             if (store_.commit_fix(before, source_id, now_us) && sentence_id == NmeaSentenceId::GSA)
                 mark_changed_from_sentence(sentence_id, sentence, source_id, now_us);
             return true;
@@ -188,7 +192,7 @@ public:
         const auto targets_before = store_.model().ais.targets.sequence;
         const uint32_t decoded_before = rx_.seatalk_receiver().decoded_count();
         const bool applied = rx_.apply_sentence(sentence, store_.model(), now_us, source);
-        if (!applied) return false;
+        if (!applied) return invalid();
 
         // A fragment or a position report need not contain any safety data.
         // Announcing an absent safety object makes the REST snapshot unwritable.
@@ -263,7 +267,9 @@ private:
         case NmeaSentenceId::MDA:
             mark(ModelField::EnvBarometricPressureInHg, source_id, now_us); mark(ModelField::EnvBarometricPressureBar, source_id, now_us); mark(ModelField::EnvAirTemperatureC, source_id, now_us); mark(ModelField::SeaTemperatureC, source_id, now_us); mark(ModelField::EnvRelativeHumidityPercent, source_id, now_us); mark(ModelField::EnvAbsoluteHumidityPercent, source_id, now_us); mark(ModelField::EnvDewPointC, source_id, now_us); mark(ModelField::WindSurfaceDirectionDeg, source_id, now_us); mark(ModelField::WindTrueDirectionDeg, source_id, now_us); mark(ModelField::WindSurfaceDirectionMagneticDeg, source_id, now_us); mark(ModelField::WindSurfaceSpeedKn, source_id, now_us); mark(ModelField::WindTrueSpeedKn, source_id, now_us); mark(ModelField::WindSurfaceSpeedMs, source_id, now_us); mark(ModelField::WindTrueSpeedMs, source_id, now_us); break;
         case NmeaSentenceId::DBT: mark(ModelField::SeaDepthM, source_id, now_us); break;
-        case NmeaSentenceId::DPT: mark(ModelField::SeaDepthM, source_id, now_us); mark(ModelField::SeaDepthOffsetM, source_id, now_us); break;
+        case NmeaSentenceId::DPT: mark(ModelField::SeaDepthM, source_id, now_us);
+            if (!sentence.field(1).empty()) mark(ModelField::SeaDepthOffsetM, source_id, now_us);
+            break;
         case NmeaSentenceId::DBK: mark(ModelField::SeaDepthBelowKeelM, source_id, now_us); break;
         case NmeaSentenceId::DBS: mark(ModelField::SeaDepthBelowSurfaceM, source_id, now_us); break;
         case NmeaSentenceId::MTW: mark(ModelField::SeaTemperatureC, source_id, now_us); break;

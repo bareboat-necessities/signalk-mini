@@ -142,6 +142,11 @@ bool apply_seatalk_decoded(const SeaTalkDecoded<Real>& decoded,
         model.gnss.fix.last_update_us = now_us;
         return true;
     case SeaTalkDecodedKind::position_lat_lon:
+        if (!decoded.secondary_valid || !(decoded.value >= -90 && decoded.value <= 90 &&
+            decoded.secondary_value >= -180 && decoded.secondary_value <= 180)) return false;
+        model.gnss.fix.position_utc_us.valid = false;
+        model.gnss.fix.fix_alt_hae_m.valid = false;
+        model.gnss.fix.fix_valid.set(true, now_us);
         model.gnss.fix.fix_lat_deg.set(decoded.value, now_us);
         if (decoded.secondary_valid) model.gnss.fix.fix_lon_deg.set(decoded.secondary_value, now_us);
         model.gnss.fix.source.value = source;

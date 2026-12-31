@@ -15,7 +15,7 @@ namespace signalk_mini {
 template<typename Real, size_t QueueCapacity = DefaultModelChangeQueueCapacity>
 class SeaTalkInput {
 public:
-    explicit SeaTalkInput(ModelStore<Real, QueueCapacity>& store) : store_(store) {}
+    explicit SeaTalkInput(ModelStore<Real, QueueCapacity>& store) : store_(store) { receiver_.require_coordinate_pairs(); }
 
     void set_stream_gap_timeout_us(uint64_t timeout_us) { stream_gap_timeout_us_ = timeout_us; }
     void reset_stream() { receiver_.reset_stream(); }
@@ -39,10 +39,14 @@ public:
         reset_stream_after_gap(now_us);
         last_stream_octets_us_ = now_us;
 
-        const uint32_t before = receiver_.decoded_count();
-        if (!receiver_.accept_octets(bytes, length, store_.model(), now_us, source)) return false;
-        mark_changed_if_decoded(before, source_id, now_us);
-        return receiver_.decoded_count() != before;
+        if (!bytes) return false;
+        const uint32_t start = receiver_.decoded_count();
+        for (size_t i = 0; i < length; ++i) {
+            const auto before = receiver_.decoded_count();
+            if (!receiver_.accept_octet(bytes[i], store_.model(), now_us, source)) return false;
+            mark_changed_if_decoded(before, source_id, now_us);
+        }
+        return receiver_.decoded_count() != start;
     }
 
     const seatalk::SeaTalkReceiver<Real>& receiver() const { return receiver_; }
