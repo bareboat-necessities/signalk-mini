@@ -22,6 +22,7 @@ template<typename Real = float>
 struct WindData {
     WindSensorData<Real> apparent;
     WindSensorData<Real> truewind;
+    Stamped<Real> true_angle_deg; // signed angle relative to the bow
     WindSensorData<Real> surface;
 };
 

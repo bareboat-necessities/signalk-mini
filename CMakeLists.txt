@@ -122,6 +122,12 @@ write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/SignalKMiniConfigV
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/SignalKMiniConfig.cmake"
               "${CMAKE_CURRENT_BINARY_DIR}/SignalKMiniConfigVersion.cmake" DESTINATION "${package_dir}")
 
+if(_standalone AND BUILD_TESTING)
+  add_executable(test_bbn_selection tests/test_bbn_selection.cpp)
+  target_link_libraries(test_bbn_selection PRIVATE SignalKMini::nmea0183 SignalKMini::ubx)
+  add_test(NAME test_bbn_selection COMMAND test_bbn_selection)
+endif()
+
 if(SIGNALK_MINI_EXAMPLE)
   add_executable(mini_offline examples/native/main.cpp)
   target_link_libraries(mini_offline PRIVATE SignalKMini::nmea0183 SignalKMini::ubx)
@@ -192,6 +198,8 @@ if(_standalone AND BUILD_TESTING AND NOT WIN32)
   add_signalk_mini_test(test_units_timestamp tests/test_units_timestamp.cpp)
   add_signalk_mini_test(test_coordinate_precision tests/test_coordinate_precision.cpp)
   add_signalk_mini_test(test_fix_replay tests/test_fix_replay.cpp)
+  add_signalk_mini_test(test_instrument_selection tests/test_instrument_selection.cpp)
+  add_signalk_mini_test(test_navigation_peers tests/test_navigation_peers.cpp)
   add_signalk_mini_test(test_snapshot_handoff tests/test_snapshot_handoff.cpp)
   target_link_libraries(test_snapshot_handoff PRIVATE Threads::Threads)
   add_signalk_mini_test(test_navigation_snapshot tests/test_navigation_snapshot.cpp)

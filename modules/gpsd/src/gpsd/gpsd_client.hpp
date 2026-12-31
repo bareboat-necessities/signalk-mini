@@ -115,6 +115,13 @@ public:
     }
     const char* device() const { return nonempty(device_) ? device_ : observed_; }
 
+    // A store adapter can reserve a receiver before decoding into the model.
+    using DeviceSelector = bool (*)(void*, const char*);
+    void set_device_selector(DeviceSelector select, void* context) {
+        select_ = select;
+        context_ = context;
+    }
+
     void configure(const char* device, bool include_sky, bool include_gst) {
         observed_[0] = 0;
         device_ = device;
@@ -128,6 +135,7 @@ public:
     }
 
     void on_disconnected() {
+        observed_[0] = 0;
         reset_record();
         state_ = SessionState::Disconnected;
     }
@@ -210,6 +218,14 @@ private:
 
     bool device_matches(JsonObjectConst object) {
         const char* report_device = object["device"] | "";
+        if (!nonempty(device_) && select_) {
+            if (strlen(report_device) >= sizeof(observed_) || !select_(context_, report_device)) {
+                ++diagnostics_.device_mismatch_count;
+                return false;
+            }
+            strcpy(observed_, report_device);
+            return true;
+        }
         if (!nonempty(device()) && strlen(report_device) < sizeof(observed_)) {
             strcpy(observed_, report_device);
             return true;
@@ -385,6 +401,8 @@ private:
     char observed_[128]{};
     UtcClock clock_ = nullptr;
     int64_t max_age_ = 0, future_ = 0;
+    DeviceSelector select_ = nullptr;
+    void* context_ = nullptr;
     const char* device_ = nullptr;
     bool include_sky_ = true;
     bool include_gst_ = true;

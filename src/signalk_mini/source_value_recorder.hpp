@@ -25,22 +25,27 @@ public:
 
     void on_model_marked(ModelField field, SourceId source_id, SourceId previous_source_id,
                          bool had_value, uint64_t now_us) override {
+        on_receiver_marked(field, source_id, previous_source_id, had_value, now_us);
+    }
+    void on_receiver_marked(ModelField field, ReceiverId source_id, ReceiverId previous_source_id,
+                            bool had_value, uint64_t now_us) override {
         const size_t index = static_cast<size_t>(field);
         if (index >= FieldCount) return;
         const uint8_t bit = static_cast<uint8_t>(1u << (index & 7u));
         if (had_value && previous_source_id != source_id) multi_source_[index >> 3u] |= bit;
-        if ((multi_source_[index >> 3u] & bit) == 0) return;
+        if (!source_id.peer && (multi_source_[index >> 3u] & bit) == 0) return;
 
         remember(field, source_id, now_us);
     }
 
     // Also called before a receive-only input replaces a pending local value.
-    void remember(ModelField field, SourceId source_id, uint64_t now_us) {
+    void remember(ModelField field, ReceiverId source_id, uint64_t now_us) {
         SignalKMappedValue<Real> mapped;
         if (!mapper_.map_field(store_.model(), field, mapped) || !mapped.path) return;
         SourceValueEntry entry;
         entry.path = mapped.path;
-        entry.source_id = source_id;
+        entry.source_id = source_id.source;
+        entry.peer = source_id.peer;
         entry.last_update_us = now_us;
         if (mapped.kind == SignalKMappedValueKind::Number) {
             entry.kind = SourceValueKind::Number;

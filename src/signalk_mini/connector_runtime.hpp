@@ -156,15 +156,15 @@ private:
             if (!connections.allow_rx(connection)) return;
             char text[160];
             async_event_loop::line_to_cstr(line, text);
-            owner.handle_connector_nmea_line(index, text, reinterpret_cast<uintptr_t>(&connection));
+            owner.handle_connector_nmea_line(index, text, connections.session(connection));
         }
         void on_close(async_event_loop::ITcpConnection& connection) override {
-            owner.nmea_.disconnect(static_cast<SourceId>(FirstConnectorSourceId + index), reinterpret_cast<uintptr_t>(&connection));
-            connections.remove(connection);
+            const auto peer = connections.session(connection);
+            if (peer && connections.remove(connection))
+                owner.nmea_.disconnect(static_cast<SourceId>(FirstConnectorSourceId + index), peer, owner.loop_.clock().micros());
         }
         void on_error(async_event_loop::ITcpConnection& connection, int) override {
-            owner.nmea_.disconnect(static_cast<SourceId>(FirstConnectorSourceId + index), reinterpret_cast<uintptr_t>(&connection));
-            connections.remove(connection);
+            on_close(connection);
         }
         void on_too_many_connections(async_event_loop::ITcpConnection& connection) override { connection.close(); }
     };
@@ -185,15 +185,17 @@ private:
         }
         void on_data(async_event_loop::ITcpConnection& connection) override {
             if (!connections.allow_rx(connection)) return;
-            owner.handle_connector_stream_bytes(index, connection);
+            owner.handle_connector_stream_bytes(index, connection, connections.session(connection));
         }
         void on_close(async_event_loop::ITcpConnection& connection) override {
-            connections.remove(connection);
-            owner.on_connector_raw_disconnected(index);
+            const auto peer = connections.session(connection);
+            if (peer && connections.remove(connection)) {
+                owner.store_.disconnect({static_cast<SourceId>(FirstConnectorSourceId + index), peer}, owner.loop_.clock().micros());
+                owner.on_connector_raw_disconnected(index);
+            }
         }
         void on_error(async_event_loop::ITcpConnection& connection, int) override {
-            connections.remove(connection);
-            owner.on_connector_raw_disconnected(index);
+            on_close(connection);
         }
     };
 
@@ -328,7 +330,7 @@ private:
         ConnectorRuntimeSlot& slot = connector_slot(index);
         if (slot.ubx_input) slot.ubx_input->reset_stream();
 #if !defined(ARDUINO)
-        if (slot.gpsd_input) slot.gpsd_input->on_disconnected();
+        if (slot.gpsd_input) slot.gpsd_input->on_disconnected(loop_.clock().micros());
 #endif
         slot.seatalk_input.reset_stream();
     }
@@ -355,12 +357,10 @@ private:
     }
 
     void on_connector_tcp_disconnected(size_t index) {
-        if (store_.navigation()) store_.navigation()->connection(static_cast<SourceId>(FirstConnectorSourceId + index),
-                                                               LinkState::Disconnected, loop_.clock().micros());
-        nmea_.disconnect(static_cast<SourceId>(FirstConnectorSourceId + index));
+        nmea_.disconnect(static_cast<SourceId>(FirstConnectorSourceId + index), 0, loop_.clock().micros());
 #if !defined(ARDUINO)
         ConnectorRuntimeSlot& slot = connector_slot(index);
-        if (slot.gpsd_input) slot.gpsd_input->on_disconnected();
+        if (slot.gpsd_input) slot.gpsd_input->on_disconnected(loop_.clock().micros());
 #else
         (void)index;
 #endif
@@ -438,9 +438,9 @@ private:
         handle_connector_stream_bytes(index, slot.serial_stream);
     }
 
-    void handle_connector_stream_bytes(size_t index, async_event_loop::IByteStream& stream) {
+    void handle_connector_stream_bytes(size_t index, async_event_loop::IByteStream& stream, uint64_t peer = 0) {
         ConnectorRuntimeSlot& slot = connector_slot(index);
-        const SourceId source_id = static_cast<SourceId>(FirstConnectorSourceId + index);
+        const ReceiverId source_id{static_cast<SourceId>(FirstConnectorSourceId + index), peer};
         const ship_data_model::SensorSource source = connector_sensor_source(index);
         uint8_t buf[128];
         bool changed = false;
@@ -453,7 +453,7 @@ private:
                 if (slot.ubx_input && slot.ubx_input->feed_octets(buf, static_cast<size_t>(n), source_id, loop_.clock().micros(), source)) changed = true;
 #if !defined(ARDUINO)
             } else if (slot.config.protocol.kind == ConnectorProtocol::Gpsd) {
-                if (slot.gpsd_input && slot.gpsd_input->feed_octets(buf, static_cast<size_t>(n), source_id, loop_.clock().micros(), source)) changed = true;
+                if (slot.gpsd_input && slot.gpsd_input->feed_octets(buf, static_cast<size_t>(n), source_id.source, loop_.clock().micros(), source)) changed = true;
 #endif
             }
         }
@@ -468,12 +468,13 @@ private:
         while (slot.udp_listener.readable()) {
             const int n = slot.udp_listener.read(buf, sizeof(buf) - 1);
             if (n <= 0) break;
+            const ReceiverId receiver{static_cast<SourceId>(FirstConnectorSourceId + index), slot.udp_listener.sender()};
             if (slot.config.protocol.kind == ConnectorProtocol::SeaTalk1) {
-                if (slot.seatalk_input.feed_datagram(buf, static_cast<size_t>(n), static_cast<SourceId>(FirstConnectorSourceId + index), loop_.clock().micros(), source)) listener_.on_connector_model_changed();
+                if (slot.seatalk_input.feed_datagram(buf, static_cast<size_t>(n), receiver, loop_.clock().micros(), source)) listener_.on_connector_model_changed();
                 continue;
             }
             if (slot.config.protocol.kind == ConnectorProtocol::Ubx) {
-                if (slot.ubx_input && slot.ubx_input->feed_datagram(buf, static_cast<size_t>(n), static_cast<SourceId>(FirstConnectorSourceId + index), loop_.clock().micros(), source)) listener_.on_connector_model_changed();
+                if (slot.ubx_input && slot.ubx_input->feed_datagram(buf, static_cast<size_t>(n), receiver, loop_.clock().micros(), source)) listener_.on_connector_model_changed();
                 continue;
             }
             buf[n] = 0;

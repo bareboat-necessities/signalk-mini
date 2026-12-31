@@ -55,8 +55,44 @@ struct TrackedTargetData {
     uint64_t last_update_us = 0;
 };
 
+enum class AisField : uint8_t {
+    Position, Speed, Course, Heading, Turn, Status, Name, CallSign, Destination,
+    ShipType, Length, Beam, Class, Special, Count
+};
+
 template<typename Real = float>
 struct AisTargetData {
+    // A remote update can replace just one member of a local position report.
+    // Keep per-field ownership and timestamp watermarks, including after nulls.
+#ifndef ARDUINO
+    static constexpr size_t fields = static_cast<size_t>(AisField::Count);
+    static_assert(fields <= 16, "AIS ownership mask overflow");
+    int64_t utc_us[fields]{};
+    uint8_t remote_id[fields]{};
+    uint16_t remote_mask = 0;
+    Stamped<Real> rate_of_turn_deg_min, length_m, beam_m;
+    bool class_known = false, special_known = false;
+    uint64_t last_dynamic_update_us = 0;
+#endif
+    bool remote(AisField field) const {
+#ifndef ARDUINO
+        return (remote_mask & (1u << static_cast<unsigned>(field))) != 0;
+#else
+        (void)field;
+        return false;
+#endif
+    }
+    bool local_speed() const { return speed_over_ground_kn.valid && !remote(AisField::Speed); }
+    bool local_course() const { return course_over_ground_deg.valid && !remote(AisField::Course); }
+    bool local_heading() const { return true_heading_deg.valid && !remote(AisField::Heading); }
+    void local(AisField field) {
+#ifndef ARDUINO
+        remote_mask &= ~(1u << static_cast<unsigned>(field));
+#else
+        (void)field;
+#endif
+    }
+
     uint8_t input_id = 0;
     uint8_t position_input_id = 0;
     uint8_t name_input_id = 0;

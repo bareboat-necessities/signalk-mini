@@ -10,7 +10,7 @@ namespace signalk_mini {
 template<typename Real, size_t QueueCapacity>
 void mark_seatalk_changes(ModelStore<Real, QueueCapacity>& store,
                           const seatalk::SeaTalkDecoded<Real>& decoded,
-                          SourceId source_id,
+                          ReceiverId source_id,
                           uint64_t now_us) {
     using Kind = seatalk::SeaTalkDecodedKind;
 

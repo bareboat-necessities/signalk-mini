@@ -42,6 +42,7 @@ struct SignalKMappedValue {
     bool boolean = false;
     const char* text = nullptr;
     SourceId source_id = 0;
+    uint64_t peer = 0;
     uint64_t last_update_us = 0;
 };
 
@@ -133,6 +134,8 @@ public:
         case ModelField::ImuRollDeg: return map_object_if(model.ins.imu.pitch_deg.valid || model.ins.imu.roll_deg.valid, latest_timestamp(model.ins.imu.pitch_deg.last_update_us, model.ins.imu.roll_deg.last_update_us), signalk_path::NavigationAttitude, SignalKObjectKind::Attitude, out);
         case ModelField::WindApparentDirectionDeg: return map_number(model.wind.apparent.direction_deg, signalk_path::EnvironmentWindAngleApparent, out, UnitTransform::DegToRad);
         case ModelField::WindApparentSpeedKn: return map_number(model.wind.apparent.speed_kn, signalk_path::EnvironmentWindSpeedApparent, out, UnitTransform::KnotsToMps);
+        case ModelField::ImuRateOfTurnDegS: return map_number(model.ins.imu.heading_rate_lowpass_deg_s, signalk_path::NavigationRateOfTurn, out, UnitTransform::DegToRad);
+        case ModelField::WindTrueAngleDeg: return map_number(model.wind.true_angle_deg, signalk_path::EnvironmentWindAngleTrueWater, out, UnitTransform::DegToRad);
         case ModelField::WindTrueDirectionDeg: return map_number(model.wind.truewind.direction_deg, signalk_path::EnvironmentWindDirectionTrue, out, UnitTransform::DegToRad);
         case ModelField::WindTrueDirectionMagneticDeg: return map_number(model.wind.truewind.direction_magnetic_deg, signalk_path::EnvironmentWindDirectionMagnetic, out, UnitTransform::DegToRad);
         case ModelField::WindTrueSpeedKn: return map_number(model.wind.truewind.speed_kn, signalk_path::EnvironmentWindSpeedTrue, out, UnitTransform::KnotsToMps);

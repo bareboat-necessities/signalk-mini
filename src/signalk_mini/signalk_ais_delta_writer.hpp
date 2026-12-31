@@ -16,7 +16,12 @@ public:
         bool any = false;
         for (size_t i = 0; i < model.ais.targets.slots(); ++i) {
             const auto& t = model.ais.targets.targets[i];
+            // The aggregate writer lacks the store's source registry. Do
+            // not serialize mixed or remote records through this legacy path.
             if (!t.occupied || !t.mmsi.valid) continue;
+#ifndef ARDUINO
+            if (t.remote_mask) continue;
+#endif
             char key[16];
             snprintf(key, sizeof(key), "%ld", static_cast<long>(t.mmsi.value));
             JsonObject o = object[key].to<JsonObject>();

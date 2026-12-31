@@ -147,8 +147,8 @@ bool apply_mda(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship
 }
 
 template<typename Wind>
-bool set_wind(Wind& wind, float angle_deg, float speed_kn, uint64_t now_us, ship_data_model::SensorSource source) {
-    wind.direction_deg.set(static_cast<Real>(wrap_180_deg(angle_deg)), now_us);
+bool set_wind(Wind& wind, ship_data_model::Stamped<Real>& angle, float angle_deg, float speed_kn, uint64_t now_us, ship_data_model::SensorSource source) {
+    angle.set(static_cast<Real>(wrap_180_deg(angle_deg)), now_us);
     wind.speed_kn.set(static_cast<Real>(speed_kn), now_us);
     set_source(wind.source, source);
     wind.last_update_us = now_us;
@@ -196,10 +196,21 @@ bool apply_mtw(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship
 
 template<typename Model>
 bool apply_mwd(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship_data_model::SensorSource source) {
-    float direction_deg = 0.0f; float speed_kn = 0.0f;
-    if (sentence.field_count < 7 || !parse_real(sentence.field(0), direction_deg) || !parse_knots(sentence.field(4), sentence.field(5), speed_kn)) { last_error_ = "bad MWD"; return false; }
-    model.wind.truewind.direction_deg.set(static_cast<Real>(wrap_180_deg(direction_deg)), now_us);
-    model.wind.truewind.speed_kn.set(static_cast<Real>(speed_kn), now_us);
+    float direction = 0, magnetic = 0, speed = 0;
+    const bool has_true = !sentence.field(0).empty();
+    const bool has_mag = !sentence.field(2).empty();
+    const bool has_speed = !sentence.field(4).empty();
+    if ((!has_true && !has_mag) ||
+        (has_true && (sentence.field(1)[0] != 'T' || !parse_real(sentence.field(0), direction))) ||
+        (has_mag && (sentence.field(3)[0] != 'M' || !parse_real(sentence.field(2), magnetic))) ||
+        (has_speed && !parse_knots(sentence.field(4), sentence.field(5), speed))) {
+        last_error_ = "bad MWD";
+        return false;
+    }
+    auto& wind = model.wind.truewind;
+    if (has_true) wind.direction_deg.set(static_cast<Real>(wrap_360_deg(direction)), now_us);
+    if (has_mag) wind.direction_magnetic_deg.set(static_cast<Real>(wrap_360_deg(magnetic)), now_us);
+    if (has_speed) wind.speed_kn.set(static_cast<Real>(speed), now_us);
     set_source(model.wind.truewind.source, source);
     model.wind.truewind.last_update_us = now_us;
     return true;
@@ -207,11 +218,29 @@ bool apply_mwd(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship
 
 template<typename Model>
 bool apply_mwv(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship_data_model::SensorSource source) {
-    if (sentence.field_count < 5 || sentence.field(4)[0] != 'A') { last_error_ = "invalid MWV"; return false; }
-    float angle_deg = 0.0f; float speed_kn = 0.0f;
-    if (!parse_real(sentence.field(0), angle_deg) || !parse_knots(sentence.field(2), sentence.field(3), speed_kn)) { last_error_ = "bad MWV"; return false; }
-    if (sentence.field(1)[0] == 'T') return set_wind(model.wind.truewind, angle_deg, speed_kn, now_us, source);
-    return set_wind(model.wind.apparent, angle_deg, speed_kn, now_us, source);
+    const auto decimal = [](NmeaSpan text) {
+        bool dot = false, digit = false;
+        for (size_t i = 0; i < text.length; ++i) {
+            if (text[i] == '.' && !dot) dot = true;
+            else if (text[i] >= '0' && text[i] <= '9') digit = true;
+            else return false;
+        }
+        return digit && text.length < 32;
+    };
+    float angle_deg = 0, speed_kn = 0;
+    const auto status = sentence.field(4);
+    if (sentence.field_count != 5 || status.length != 1 ||
+        (status[0] != 'A' && !(status[0] == 'V' && sentence.valid_checksum)) ||
+        sentence.field(1).length != 1 || (sentence.field(1)[0] != 'R' && sentence.field(1)[0] != 'T') ||
+        sentence.field(3).length != 1 || !decimal(sentence.field(0)) || !decimal(sentence.field(2)) ||
+        !parse_real(sentence.field(0), angle_deg) || angle_deg > 360 ||
+        !parse_knots(sentence.field(2), sentence.field(3), speed_kn)) {
+        last_error_ = "bad MWV";
+        return false;
+    }
+    if (status[0] == 'V') return true; // source-specific loss is applied by the store
+    if (sentence.field(1)[0] == 'T') return set_wind(model.wind.truewind, model.wind.true_angle_deg, angle_deg, speed_kn, now_us, source);
+    return set_wind(model.wind.apparent, model.wind.apparent.direction_deg, angle_deg, speed_kn, now_us, source);
 }
 
 bool navtex_text_has_eom(const char* text) const {
@@ -572,7 +601,10 @@ bool apply_rlm(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship
 template<typename Model>
 bool apply_rot(const NmeaSentence& sentence, Model& model, uint64_t now_us) {
     float v = 0.0f;
-    if (sentence.field_count < 2 || sentence.field(1)[0] != 'A' || !parse_real(sentence.field(0), v)) { last_error_ = "bad ROT"; return false; }
+    if (sentence.field_count != 2 || sentence.field(1).length != 1 ||
+        !parse_real(sentence.field(0), v)) { last_error_ = "bad ROT"; return false; }
+    if (sentence.field(1)[0] == 'V' && sentence.valid_checksum) return true;
+    if (sentence.field(1)[0] != 'A') return false;
     model.ins.imu.heading_rate_lowpass_deg_s.set(static_cast<Real>(v / 60.0f), now_us);
     return true;
 }

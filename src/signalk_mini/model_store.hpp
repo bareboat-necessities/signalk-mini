@@ -5,6 +5,8 @@
 #include <ship_data_model.hpp>
 #include "memory_profile.hpp"
 #include "types.hpp"
+#include "signalk_paths.hpp"
+#include "units.hpp"
 #include "fix_history.hpp"
 #include "navigation.hpp"
 
@@ -19,11 +21,12 @@ struct ModelChange {
     SourceId source_id = 0;
     bool fix_lost : 1;
     bool ais_position : 1;
+    bool unavailable : 1;
     uint32_t timestamp_ms = 0;
     uint32_t sequence = 0;
-    ModelChange() : fix_lost(false), ais_position(false) {}
+    ModelChange() : fix_lost(false), ais_position(false), unavailable(false) {}
     ModelChange(ModelField field_, SourceId id, uint32_t ms, uint32_t seq)
-        : field(field_), source_id(id), fix_lost(false), ais_position(false), timestamp_ms(ms), sequence(seq) {}
+        : field(field_), source_id(id), fix_lost(false), ais_position(false), unavailable(false), timestamp_ms(ms), sequence(seq) {}
 };
 
 template<size_t Capacity>
@@ -32,8 +35,8 @@ public:
     static_assert(Capacity > 0, "ModelChangeQueue capacity must be greater than zero");
     static_assert(Capacity <= MaxSupportedModelChangeQueueCapacity, "ModelChangeQueue capacity exceeds compact index range");
 
-    bool push(const ModelChange& change, uint16_t slot = UINT16_MAX) {
-        if (coalesce(change, slot)) return true;
+    bool push(const ModelChange& change, uint16_t slot = UINT16_MAX, uint64_t peer = 0) {
+        if (coalesce(change, slot, peer)) return true;
 
         if (count_ == Capacity) {
             tail_ = advance(tail_);
@@ -42,6 +45,7 @@ public:
         }
         items_[head_] = change;
         slots_[head_] = slot;
+        peers_[head_] = peer;
         head_ = advance(head_);
         ++count_;
         ++enqueued_count_;
@@ -49,13 +53,31 @@ public:
         return true;
     }
 
-    bool pop(ModelChange& change, uint16_t* slot = nullptr) {
+    bool pop(ModelChange& change, uint16_t* slot = nullptr, uint64_t* peer = nullptr) {
         if (count_ == 0) return false;
         change = items_[tail_];
         if (slot) *slot = slots_[tail_];
+        if (peer) *peer = peers_[tail_];
         tail_ = advance(tail_);
         --count_;
         return true;
+    }
+
+    // Compact in ring order so another receiver's pending changes keep
+    // their original timestamps and sequence.
+    void disconnect(ReceiverId id) {
+        uint16_t keep = 0, next = tail_;
+        for (uint16_t i = 0, pos = tail_; i < count_; ++i, pos = advance(pos)) {
+            if (items_[pos].source_id == id.source && peers_[pos] == id.peer &&
+                items_[pos].field != ModelField::AisTargetsObject) continue;
+            items_[next] = items_[pos];
+            slots_[next] = slots_[pos];
+            peers_[next] = peers_[pos];
+            next = advance(next);
+            ++keep;
+        }
+        count_ = keep;
+        head_ = next;
     }
 
     size_t size() const { return count_; }
@@ -72,12 +94,13 @@ private:
         return next == Capacity ? 0 : next;
     }
 
-    bool coalesce(const ModelChange& change, uint16_t slot) {
+    bool coalesce(const ModelChange& change, uint16_t slot, uint64_t peer) {
         for (uint16_t offset = 0; offset < count_; ++offset) {
             const uint16_t reverse_offset = static_cast<uint16_t>(count_ - 1u - offset);
             const uint16_t index = static_cast<uint16_t>((tail_ + reverse_offset) % Capacity);
             ModelChange& existing = items_[index];
-            if (existing.field == change.field && existing.source_id == change.source_id && slots_[index] == slot) {
+            if (existing.field == change.field && existing.source_id == change.source_id && slots_[index] == slot && peers_[index] == peer) {
+                existing.unavailable = change.unavailable;
                 existing.fix_lost = change.fix_lost;
                 existing.ais_position |= change.ais_position;
                 existing.timestamp_ms = change.timestamp_ms;
@@ -91,6 +114,7 @@ private:
 
     ModelChange items_[Capacity]{};
     uint16_t slots_[Capacity]{};
+    uint64_t peers_[Capacity]{};
     uint16_t head_ = 0;
     uint16_t tail_ = 0;
     uint16_t count_ = 0;
@@ -114,6 +138,7 @@ struct SourceValueEntry {
     const char* path = nullptr;
     SourceId source_id = 0;
     SourceValueKind kind = SourceValueKind::Empty;
+    uint64_t peer = 0;
 };
 
 template<size_t Capacity>
@@ -123,7 +148,7 @@ public:
     void record(const SourceValueEntry& entry) {
         SourceValueEntry* slot = nullptr;
         for (SourceValueEntry& existing : entries_) {
-            if (existing.kind != SourceValueKind::Empty && existing.path == entry.path && existing.source_id == entry.source_id) {
+            if (existing.kind != SourceValueKind::Empty && existing.path == entry.path && existing.source_id == entry.source_id && existing.peer == entry.peer) {
                 slot = &existing;
                 break;
             }
@@ -146,16 +171,21 @@ public:
         *slot = entry;
     }
 
-    const SourceValueEntry* find(const char* path, SourceId source_id) const {
+    const SourceValueEntry* find(const char* path, SourceId source_id, uint64_t peer = 0) const {
         for (const SourceValueEntry& entry : entries_) {
-            if (entry.kind != SourceValueKind::Empty && entry.path == path && entry.source_id == source_id) return &entry;
+            if (entry.kind != SourceValueKind::Empty && entry.path == path && entry.source_id == source_id && entry.peer == peer) return &entry;
         }
         return nullptr;
     }
 
-    void remove_positions(SourceId id) {
+    void remove(ReceiverId id, const char* path = nullptr) {
         for (auto& entry : entries_)
-            if (entry.kind == SourceValueKind::Position && entry.source_id == id) entry = {};
+            if (entry.source_id == id.source && entry.peer == id.peer && (!path || entry.path == path)) entry = {};
+    }
+
+    void remove_positions(ReceiverId id) {
+        for (auto& entry : entries_)
+            if (entry.kind == SourceValueKind::Position && entry.source_id == id.source && entry.peer == id.peer) entry = {};
     }
 
     size_t count_for(const char* path) const {
@@ -184,6 +214,9 @@ private:
 // before the change is queued.
 struct IModelMarkObserver {
     virtual ~IModelMarkObserver() = default;
+    virtual void on_receiver_marked(ModelField field, ReceiverId id, ReceiverId previous, bool had, uint64_t now) {
+        on_model_marked(field, id.source, previous.source, had, now);
+    }
     virtual void on_model_marked(ModelField field, SourceId source_id, SourceId previous_source_id,
                                  bool had_value, uint64_t now_us) = 0;
 };
@@ -200,7 +233,9 @@ public:
     void set_navigation(NavigationState<Real>* state) { navigation_ = state; }
     NavigationState<Real>* navigation() { return navigation_; }
     NavigationSnapshot snapshot(uint64_t now_us) {
-        return navigation_ ? navigation_->snapshot(now_us, dropped_change_count()) : NavigationSnapshot{};
+        auto frame = navigation_ ? navigation_->snapshot(now_us, dropped_change_count()) : NavigationSnapshot{};
+        frame.source_overflows += history_.overflows();
+        return frame;
     }
     Model& model() { return model_; }
     const Model& model() const { return model_; }
@@ -215,6 +250,25 @@ public:
         const size_t index = static_cast<size_t>(field);
         return index < FieldCount ? latest_source_id_[index] : 0;
     }
+    ReceiverId receiver_for(ModelField field) const {
+        const size_t i = static_cast<size_t>(field);
+        return {source_id_for(field), i < FieldCount ? latest_peer_[i] : 0};
+    }
+    void disconnect(ReceiverId id, uint64_t now) {
+        history_.disconnect(id);
+        changes_.disconnect(id);
+        for (size_t i = 1; i < FieldCount; ++i) {
+            const auto field = static_cast<ModelField>(i);
+            if (field != ModelField::AisTargetsObject && has_value(field) && receiver_for(field) == id)
+                disconnected_[i / 8] |= 1u << (i % 8);
+        }
+        source_values_.remove(id);
+        if (navigation_) navigation_->release(id, now);
+    }
+    bool disconnected(ModelField field) const {
+        const auto i = static_cast<size_t>(field);
+        return i < FieldCount && (disconnected_[i / 8] & (1u << (i % 8)));
+    }
     bool has_value(ModelField field) const {
         const size_t index = static_cast<size_t>(field);
         return index < FieldCount && (present_bits_[index >> 3u] & static_cast<uint8_t>(1u << (index & 7u))) != 0;
@@ -225,10 +279,12 @@ public:
     uint64_t autopilot_state_last_update_us() const { return autopilot_state_last_update_us_; }
     SourceId autopilot_state_source_id() const { return autopilot_state_source_id_; }
 
-    void record_current(ModelField field, SourceId source_id) {
+    void record_current(ModelField field, ReceiverId id) {
         const size_t field_index = static_cast<size_t>(field);
         if (field_index < FieldCount) {
-            latest_source_id_[field_index] = source_id;
+            disconnected_[field_index / 8] &= ~(1u << (field_index % 8));
+            latest_source_id_[field_index] = id.source;
+            latest_peer_[field_index] = id.peer;
             present_bits_[field_index >> 3u] |= static_cast<uint8_t>(1u << (field_index & 7u));
         }
     }
@@ -239,7 +295,7 @@ public:
     void set_mark_observer(IModelMarkObserver* observer) { mark_observer_ = observer; }
 
     using Fix = ship_data_model::GnssData<Real>;
-    bool commit_fix(const Fix& before, SourceId id, uint64_t now) {
+    bool commit_fix(const Fix& before, ReceiverId id, uint64_t now, bool standalone = false) {
         auto& fix = model_.gnss.fix;
         const bool loss = fix.fix_valid.revision != before.fix_valid.revision && !fix.fix_valid.value;
         const bool position = fix.fix_lat_deg.revision != before.fix_lat_deg.revision;
@@ -249,27 +305,36 @@ public:
             return false;
         }
         if (loss) source_values_.remove_positions(id);
-        const bool other = source_id_for(ModelField::GnssFixLatDeg) != id;
+        const bool other = receiver_for(ModelField::GnssFixLatDeg) != id;
         if (resolves_position) {
             if (navigation_) navigation_->resolve_position_utc(id, fix.utc_us.value);
             if (!other && before.fix_lat_deg.valid) fix.position_utc_us = fix.utc_us;
         }
         if (loss && before.fix_lat_deg.valid && other) {
             if (navigation_) navigation_->invalidate(id, Quantity::Position, now);
+            if (!remote(id.source)) {
+                ModelChange lost{ModelField::GnssFixLatDeg, id.source, model_change_timestamp_ms(now), ++sequence_};
+                lost.fix_lost = true;
+                changes_.push(lost, UINT16_MAX, id.peer);
+            }
             fix = before;
             return false;
         }
         if (position && fix.fix_lat_deg.revision == before.fix_lat_deg.revision &&
             (other || !before.fix_lat_deg.valid)) {
-            // Complementary RMC speed and course are independent measurements.
-            const auto speed = fix.speed_kn;
-            const auto track = fix.track_deg;
-            fix = before;
-            fix.speed_kn = speed;
-            fix.track_deg = track;
+            // Complementary fields belong to this receiver even when another
+            // source currently owns the typed model's position and date.
+            fix.position_utc_us = before.position_utc_us;
+            fix.utc_us = before.utc_us;
+            fix.date_day = before.date_day;
+            fix.date_month = before.date_month;
+            fix.date_year = before.date_year;
+            fix.timestamp_s = before.timestamp_s;
+            fix.fix_alt_hae_m = before.fix_alt_hae_m;
+            fix.fix_alt_msl_m = before.fix_alt_msl_m;
         }
         auto changed = [&](const auto& value, const auto& old, ModelField field) {
-            if (value.revision != old.revision || value.valid != old.valid) mark_changed(field, id, now);
+            if (value.revision != old.revision || value.valid != old.valid) mark_changed(field, id, now, standalone);
         };
         changed(fix.fix_lat_deg, before.fix_lat_deg, ModelField::GnssFixLatDeg);
         changed(fix.fix_lon_deg, before.fix_lon_deg, ModelField::GnssFixLonDeg);
@@ -294,20 +359,61 @@ public:
         return true;
     }
 
-    void mark_changed(ModelField field, SourceId source_id, uint64_t now_us) {
+    // Keep the previous instrument available for REST even without optional
+    // navigation selection. The publisher must still send the losing peer's null.
+    void instrument(ModelField field, Quantity q, ship_data_model::Stamped<Real>& stamp,
+                    ReceiverId id, uint64_t now, bool lost) {
+        const char* path = instrument_path(field);
+        const double scale = q == Quantity::ApparentWindKn || q == Quantity::TrueWindKn
+                           ? knots_to_mps(1.0) : deg_to_rad(1.0);
+        if (!lost) {
+            source_values_.record({now, stamp.value * scale, 0, path, id.source, SourceValueKind::Number, id.peer});
+            mark_changed(field, id, now);
+            return;
+        }
+        if (navigation_) navigation_->invalidate(id, q, now);
+        source_values_.remove(id, path);
+        if (receiver_for(field) == id) {
+            stamp.valid = false;
+            source_values_.for_each_for(path, [&](const SourceValueEntry& entry) {
+                if (!stamp.valid || entry.last_update_us > stamp.last_update_us) {
+                    stamp.set(static_cast<Real>(entry.a / scale), entry.last_update_us);
+                    record_current(field, {entry.source_id, entry.peer});
+                }
+            });
+        }
         ++marked_change_count_;
-        if (navigation_) navigation_->record(field, source_id, now_us, model_);
+        ModelChange change{field, id.source, model_change_timestamp_ms(now), ++sequence_};
+        change.unavailable = true;
+        changes_.push(change, UINT16_MAX, id.peer);
+    }
+    static const char* instrument_path(ModelField field) {
+        using namespace signalk_path;
+        switch (field) {
+        case ModelField::WindApparentDirectionDeg: return EnvironmentWindAngleApparent;
+        case ModelField::WindApparentSpeedKn: return EnvironmentWindSpeedApparent;
+        case ModelField::WindTrueAngleDeg: return EnvironmentWindAngleTrueWater;
+        case ModelField::WindTrueSpeedKn: return EnvironmentWindSpeedTrue;
+        case ModelField::ImuRateOfTurnDegS: return NavigationRateOfTurn;
+        default: return nullptr;
+        }
+    }
+
+    void mark_changed(ModelField field, ReceiverId id, uint64_t now_us, bool standalone = false) {
+        const SourceId source_id = id.source;
+        ++marked_change_count_;
+        if (navigation_) navigation_->record(field, id, now_us, model_, standalone);
         if (remote(source_id)) {
-            record_current(field, source_id);
+            record_current(field, id);
             return;
         }
         if (mark_observer_) {
             const size_t index = static_cast<size_t>(field);
             const bool had_value = has_value(field);
             const SourceId previous = index < FieldCount ? latest_source_id_[index] : 0;
-            mark_observer_->on_model_marked(field, source_id, previous, had_value, now_us);
+            mark_observer_->on_receiver_marked(field, id, {previous, receiver_for(field).peer}, had_value, now_us);
         }
-        record_current(field, source_id);
+        record_current(field, id);
         if (field == ModelField::AutopilotMode || field == ModelField::AutopilotEnabled) {
             autopilot_state_last_update_us_ = now_us;
             autopilot_state_source_id_ = source_id;
@@ -321,7 +427,7 @@ public:
             change.fix_lost = model_.gnss.fix.fix_valid.valid && !model_.gnss.fix.fix_valid.value;
         if (slot < model_.ais.targets.slots())
             change.ais_position = model_.ais.targets.targets[slot].last_position_update_us == now_us;
-        changes_.push(change, slot);
+        changes_.push(change, slot, id.peer);
     }
 
 private:
@@ -335,7 +441,9 @@ private:
     uint64_t autopilot_state_last_update_us_ = 0;
     SourceId autopilot_state_source_id_ = 0;
     SourceId latest_source_id_[FieldCount]{};
+    uint64_t latest_peer_[FieldCount]{};
     uint8_t present_bits_[PresenceBytes]{};
+    uint8_t disconnected_[PresenceBytes]{};
     SourceValues source_values_{};
     IModelMarkObserver* mark_observer_ = nullptr;
 };

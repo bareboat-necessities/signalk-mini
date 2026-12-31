@@ -10,10 +10,12 @@ namespace signalk_mini {
 class FixHistory {
 public:
     template<typename Fix>
-    bool accept(Fix& fix, const Fix& before, SourceId id, uint64_t now, bool& resolves_position) {
+    bool accept(Fix& fix, const Fix& before, ReceiverId id, uint64_t now, bool& resolves_position) {
         resolves_position = false;
         using ship_data_model::DayUs;
-        auto& h = receiver(id);
+        auto* entry = receiver(id);
+        if (!entry) return false;
+        auto& h = *entry;
         const bool timed = fix.timestamp_s.revision != before.timestamp_s.revision;
         const bool position = fix.fix_lat_deg.revision != before.fix_lat_deg.revision;
         const bool loss = fix.fix_valid.revision != before.fix_valid.revision && !fix.fix_valid.value;
@@ -34,6 +36,7 @@ public:
             if (!recent || delta != 0) h.position_seen = h.undated_position = false;
             resolves_position = h.undated_position && fix.utc_us.valid && !loss;
             if (resolves_position) h.undated_position = false;
+            if (position && h.position_seen && h.lost) return false;
             if (position && h.position_seen) {
                 // A complementary sentence can add quality/speed but cannot
                 // renew the fix, revive a lost fix, or switch receivers.
@@ -48,7 +51,9 @@ public:
             h.received = now;
             if (position || loss) h.position_seen = true;
         }
+        if (position) h.lost = false;
         if (loss) {
+            h.lost = true;
             h.position_seen = true;
             h.undated_position = false;
         }
@@ -61,31 +66,38 @@ public:
         return true;
     }
 
+    void disconnect(ReceiverId id) {
+        for (auto& h : epochs_) if (h.used && h.id == id) h = {};
+    }
+    uint64_t overflows() const { return overflows_; }
+
 private:
     struct Epoch {
         int64_t time = -1;
         uint64_t received = 0;
         int16_t year = 0;
         uint8_t month = 0, day = 0;
-        SourceId source = 0;
-        bool position_seen = false, undated_position = false;
+        ReceiverId id;
+        bool used = false;
+        bool position_seen = false, undated_position = false, lost = false;
     };
 #ifdef ARDUINO
     Epoch epochs_[8]{};
-    Epoch& receiver(SourceId id) {
-        auto* oldest = &epochs_[0];
-        for (auto& h : epochs_) {
-            if (h.source == id) return h;
-            if (h.received < oldest->received) oldest = &h;
-        }
-        *oldest = Epoch{};
-        oldest->source = id;
-        return *oldest;
-    }
 #else
     Epoch epochs_[256]{};
-    Epoch& receiver(SourceId id) { return epochs_[id]; }
 #endif
+    uint64_t overflows_ = 0;
+    Epoch* receiver(ReceiverId id) {
+        Epoch* free = nullptr;
+        for (auto& h : epochs_) {
+            if (h.used && h.id == id) return &h;
+            if (!h.used && !free) free = &h;
+        }
+        if (!free) { ++overflows_; return nullptr; }
+        free->id = id;
+        free->used = true;
+        return free;
+    }
 };
 
 } // namespace signalk_mini

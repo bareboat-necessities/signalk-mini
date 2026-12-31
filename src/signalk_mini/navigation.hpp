@@ -11,7 +11,11 @@ enum class Quantity : uint8_t {
     Position, SpeedOverGroundKn, CourseTrueDeg, SpeedThroughWaterKn,
     HeadingTrueDeg, HeadingMagneticDeg, ApparentWindDeg, ApparentWindKn,
     TrueWindDeg, TrueWindKn, DepthTransducerM, DepthOffsetM, DepthKeelM,
-    DepthSurfaceM, HorizontalAccuracyM, FixQuality, Count
+    DepthSurfaceM, HorizontalAccuracyM, FixQuality,
+    MagneticVariationDeg, MagneticDeviationDeg, RateOfTurnDegS, RollDeg, PitchDeg,
+    VerticalSpeedMs, Hdop, SatellitesUsed, FixType, TrueWindAngleDeg,
+    TrueWindDirectionMagneticDeg, Count,
+    TrueWindDirectionDeg = TrueWindDeg
 };
 constexpr size_t quantity_count = static_cast<size_t>(Quantity::Count);
 constexpr size_t index_of(Quantity q) { return static_cast<size_t>(q); }
@@ -24,6 +28,10 @@ struct Measurement {
     uint64_t revision = 0;
     SourceId source = 0;
     bool valid = false;
+    bool independent = false; // explicit motion override or standalone VTG
+    uint64_t peer = 0;
+
+    ReceiverId receiver() const { return {source, peer}; }
 
     uint64_t age_us(uint64_t now) const { return now >= received_us ? now - received_us : 0; }
 };
@@ -44,7 +52,7 @@ struct NavigationSnapshot {
     bool changed(Quantity q, const NavigationSnapshot& previous) const {
         const auto& a = (*this)[q];
         const auto& b = previous[q];
-        return a.revision != b.revision || a.valid != b.valid || a.source != b.source || a.utc_us != b.utc_us;
+        return a.revision != b.revision || a.valid != b.valid || a.receiver() != b.receiver() || a.utc_us != b.utc_us;
     }
 };
 
@@ -55,6 +63,7 @@ struct NavigationEvent {
     SourceId source = 0;
     Quantity quantity{};
     int32_t mmsi = 0;
+    uint64_t peer = 0;
 };
 
 // Optional, single-writer selection state. No allocations in the parser hot path.
@@ -69,10 +78,26 @@ public:
     NavigationState() { lifetime_.fill(5000000); }
     void set_freshness(Quantity q, uint64_t us) { lifetime_[index_of(q)] = us; }
     void set_recovery(uint64_t us) { recovery_ = us; }
-    void set_priority(SourceId id, int priority) {
+    void set_priority(ReceiverId id, int priority) {
         if (auto* s = get(id)) s->priority = priority;
+        if (!id.peer)
+            for (size_t j = 0; j < used_; ++j)
+                if (sources_[j].id.source == id.source) sources_[j].priority = priority;
     }
-    void connection(SourceId id, LinkState link, uint64_t now) {
+    // Only a configured override can supply motion alongside another fix.
+    void set_independent_motion(ReceiverId id, bool enabled = true) {
+        if (auto* s = get(id)) s->independent_motion = enabled;
+    }
+    bool admit(ReceiverId id) { return get(id) != nullptr; }
+    void release(ReceiverId id, uint64_t now) {
+        for (size_t i = 0; i < used_; ++i) {
+            if (sources_[i].id != id) continue;
+            connection(id, LinkState::Disconnected, now);
+            if (id.peer) sources_[i] = sources_[--used_];
+            return;
+        }
+    }
+    void connection(ReceiverId id, LinkState link, uint64_t now) {
         auto* s = get(id);
         if (!s || s->status.connection == link) return;
         s->status.connection = link;
@@ -80,42 +105,41 @@ public:
             for (auto& v : s->data) v.valid = false;
         emit(NavigationEventKind::Link, id, now);
     }
-    void error(SourceId id, uint64_t now) {
+    void error(ReceiverId id, uint64_t now) {
         if (auto* s = get(id)) ++s->status.errors;
         emit(NavigationEventKind::Error, id, now);
     }
-    SourceStatus status(SourceId id) const {
+    SourceStatus status(ReceiverId id) const {
         auto* s = find(id);
         return s ? s->status : SourceStatus{};
     }
-    Measurement latest(SourceId id, Quantity q) const {
+    Measurement latest(ReceiverId id, Quantity q) const {
         auto* s = find(id);
         return s ? s->data[index_of(q)] : Measurement{};
     }
     // Completing an epoch changes metadata only. Keep receipt and selection
     // priority intact even when another receiver has reported in between.
-    void resolve_position_utc(SourceId id, int64_t utc) {
+    void resolve_position_utc(ReceiverId id, int64_t utc) {
         if (auto* s = get(id)) {
             auto& position = s->data[index_of(Quantity::Position)];
             if (position.valid && position.utc_us < 0) position.utc_us = utc;
         }
     }
-    void invalidate(SourceId id, Quantity q, uint64_t now) {
+    void invalidate(ReceiverId id, Quantity q, uint64_t now) {
         if (auto* s = get(id)) {
             s->data[index_of(q)].valid = false;
             s->status.last_input_us = now;
             if (q == Quantity::Position) {
-                s->data[index_of(Quantity::HorizontalAccuracyM)].valid = false;
-                s->data[index_of(Quantity::FixQuality)].valid = false;
+                clear_fix_fields(*s);
             }
             emit(NavigationEventKind::Loss, id, now, q);
         }
     }
 
-    void record(ModelField field, SourceId id, uint64_t now, const ship_data_model::DataModel<Real>& model) {
+    void record(ModelField field, ReceiverId id, uint64_t now, const ship_data_model::DataModel<Real>& model, bool standalone = false) {
         const auto& fix = model.gnss.fix;
         auto scalar = [&](Quantity q, const auto& stamp) {
-            if (stamp.valid && stamp.last_update_us == now) update(id, q, stamp.value, now);
+            if (stamp.valid && stamp.last_update_us == now) update(id, q, stamp.value, now, 0, -1, standalone);
         };
         switch (field) {
         case ModelField::GnssFixLatDeg:
@@ -134,6 +158,18 @@ public:
         case ModelField::SeaSpeedKn: scalar(Quantity::SpeedThroughWaterKn, model.sea.speed_kn); break;
         case ModelField::ImuHeadingTrueDeg: scalar(Quantity::HeadingTrueDeg, model.ins.imu.heading_true_deg); break;
         case ModelField::ImuHeadingMagneticDeg: scalar(Quantity::HeadingMagneticDeg, model.ins.imu.heading_magnetic_deg); break;
+        case ModelField::GnssDeclinationDeg: scalar(Quantity::MagneticVariationDeg, fix.declination_deg); break;
+        case ModelField::ImuMagneticVariationDeg: scalar(Quantity::MagneticVariationDeg, model.ins.imu.magnetic_variation_deg); break;
+        case ModelField::ImuMagneticDeviationDeg: scalar(Quantity::MagneticDeviationDeg, model.ins.imu.magnetic_deviation_deg); break;
+        case ModelField::ImuRateOfTurnDegS: scalar(Quantity::RateOfTurnDegS, model.ins.imu.heading_rate_lowpass_deg_s); break;
+        case ModelField::ImuRollDeg: scalar(Quantity::RollDeg, model.ins.imu.roll_deg); break;
+        case ModelField::ImuPitchDeg: scalar(Quantity::PitchDeg, model.ins.imu.pitch_deg); break;
+        case ModelField::GnssVerticalSpeedMs: scalar(Quantity::VerticalSpeedMs, fix.vertical_speed_m_s); break;
+        case ModelField::GnssHdop: scalar(Quantity::Hdop, fix.hdop); break;
+        case ModelField::GnssSatellitesUsed: scalar(Quantity::SatellitesUsed, fix.satellites_used); break;
+        case ModelField::GnssFixType: scalar(Quantity::FixType, fix.fix_type); break;
+        case ModelField::WindTrueAngleDeg: scalar(Quantity::TrueWindAngleDeg, model.wind.true_angle_deg); break;
+        case ModelField::WindTrueDirectionMagneticDeg: scalar(Quantity::TrueWindDirectionMagneticDeg, model.wind.truewind.direction_magnetic_deg); break;
         case ModelField::WindApparentDirectionDeg: scalar(Quantity::ApparentWindDeg, model.wind.apparent.direction_deg); break;
         case ModelField::WindApparentSpeedKn: scalar(Quantity::ApparentWindKn, model.wind.apparent.speed_kn); break;
         case ModelField::WindTrueDirectionDeg: scalar(Quantity::TrueWindDeg, model.wind.truewind.direction_deg); break;
@@ -155,29 +191,42 @@ public:
     NavigationSnapshot snapshot(uint64_t now, uint64_t dropped = 0) {
         selected_.now_us = now;
         selected_.queue_overflows = dropped;
-        for (size_t i = 0; i < quantity_count; ++i) {
-            const Quantity q = static_cast<Quantity>(i);
+        // Select angle before speed, keeping the public quantity indices stable.
+        for (size_t step = 0; step < quantity_count; ++step) {
+            const Quantity q = step == index_of(Quantity::TrueWindKn) ? Quantity::TrueWindAngleDeg :
+                               step == index_of(Quantity::TrueWindAngleDeg) ? Quantity::TrueWindKn :
+                               static_cast<Quantity>(step);
+            const auto i = index_of(q);
             const auto& position = selected_[Quantity::Position];
-            const bool metadata = q == Quantity::FixQuality || q == Quantity::HorizontalAccuracyM;
+            const auto& depth = selected_[Quantity::DepthTransducerM];
             auto& current = selected_.selected[i];
             const Receiver* best = nullptr;
             const Receiver* incumbent = nullptr;
             for (size_t j = 0; j < used_; ++j) {
                 const auto& s = sources_[j];
-                if (metadata && (!position.valid || s.id != position.source)) continue;
                 const auto& v = s.data[i];
+                if (fix_field(q) && (!position.valid || s.id != position.receiver())) {
+                    if (!motion(q) || !(s.independent_motion || (!position.valid && v.independent))) continue;
+                }
+                if (q == Quantity::DepthOffsetM && (!depth.valid || depth.receiver() != s.id)) continue;
+                // A speed alone remains usable if no relative angle is available.
+                if (q == Quantity::TrueWindKn && selected_[Quantity::TrueWindAngleDeg].valid &&
+                    s.id != selected_[Quantity::TrueWindAngleDeg].receiver()) continue;
+                if (q == Quantity::ApparentWindKn && selected_[Quantity::ApparentWindDeg].valid &&
+                    s.id != selected_[Quantity::ApparentWindDeg].receiver()) continue;
                 if (!v.valid || now < v.received_us || v.age_us(now) > lifetime_[i] ||
                     s.status.connection == LinkState::Disconnected) continue;
-                if (current.valid && s.id == current.source && s.since[i] <= current.received_us) incumbent = &s;
+                if (current.valid && s.id == current.receiver() && s.since[i] <= current.received_us) incumbent = &s;
                 if (!best || s.priority > best->priority ||
                     (s.priority == best->priority && v.revision > best->data[i].revision)) best = &s;
             }
             if (incumbent && best != incumbent && now - best->since[i] < recovery_) best = incumbent;
             if (best) {
-                if (!current.valid || current.source != best->id) emit(NavigationEventKind::Selected, best->id, now, q);
+                if (!current.valid || current.receiver() != best->id) emit(NavigationEventKind::Selected, best->id, now, q);
                 current = best->data[i];
+                if (motion(q) && best->independent_motion) current.independent = true;
             } else if (current.valid) {
-                emit(NavigationEventKind::Expired, current.source, now, q);
+                emit(NavigationEventKind::Expired, current.receiver(), now, q);
                 current.valid = false;
             }
         }
@@ -200,35 +249,55 @@ public:
 
 private:
     struct Receiver {
-        SourceId id = 0;
+        ReceiverId id = 0;
         int priority = 0;
+        bool independent_motion = false;
         SourceStatus status;
         std::array<Measurement, quantity_count> data{};
         std::array<uint64_t, quantity_count> since{};
     };
-    const Receiver* find(SourceId id) const {
+    static bool motion(Quantity q) {
+        return q == Quantity::SpeedOverGroundKn || q == Quantity::CourseTrueDeg;
+    }
+    static bool fix_field(Quantity q) {
+        return motion(q) || q == Quantity::VerticalSpeedMs || q == Quantity::HorizontalAccuracyM ||
+               q == Quantity::FixQuality || q == Quantity::FixType || q == Quantity::Hdop ||
+               q == Quantity::SatellitesUsed;
+    }
+    static void clear_fix_fields(Receiver& s) {
+        for (size_t i = 0; i < quantity_count; ++i) {
+            const auto q = static_cast<Quantity>(i);
+            if (fix_field(q) && !(motion(q) && s.data[i].independent)) s.data[i].valid = false;
+        }
+    }
+    const Receiver* find(ReceiverId id) const {
         for (size_t i = 0; i < used_; ++i) if (sources_[i].id == id) return &sources_[i];
         return nullptr;
     }
-    Receiver* get(SourceId id) {
+    Receiver* get(ReceiverId id) {
         for (size_t i = 0; i < used_; ++i) if (sources_[i].id == id) return &sources_[i];
         if (used_ == SourceLimit) { ++selected_.source_overflows; return nullptr; }
         auto& source = sources_[used_++];
+        source = Receiver{};
         source.id = id;
+        if (id.peer) {
+            if (const auto* parent = find(id.source)) source.priority = parent->priority;
+        }
         return &source;
     }
-    void update(SourceId id, Quantity q, double value, uint64_t now, double lon = 0, int64_t utc = -1) {
+    void update(ReceiverId id, Quantity q, double value, uint64_t now, double lon = 0, int64_t utc = -1, bool standalone = false) {
         auto* s = get(id);
         if (!s) return;
         const auto i = index_of(q);
         auto& v = s->data[i];
         if (!v.valid || v.age_us(now) > lifetime_[i]) s->since[i] = now;
-        v = {value, lon, now, utc, ++revision_, id, true};
+        if (q == Quantity::Position && v.valid && v.age_us(now) > lifetime_[i]) clear_fix_fields(*s);
+        v = {value, lon, now, utc, ++revision_, id.source, true, standalone, id.peer};
         s->status.last_input_us = now;
     }
-    void emit(NavigationEventKind kind, SourceId id, uint64_t now, Quantity q = Quantity::Position, int32_t mmsi = 0) {
+    void emit(NavigationEventKind kind, ReceiverId id, uint64_t now, Quantity q = Quantity::Position, int32_t mmsi = 0) {
         const auto n = ++selected_.event_sequence;
-        events_[(n-1) % EventLimit] = {n, now, kind, id, q, mmsi};
+        events_[(n-1) % EventLimit] = {n, now, kind, id.source, q, mmsi, id.peer};
     }
     std::array<Receiver, SourceLimit> sources_{};
     std::array<NavigationEvent, EventLimit> events_{};

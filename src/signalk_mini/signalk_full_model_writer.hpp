@@ -289,8 +289,8 @@ private:
                     const SignalKTypedModelView<Real>& view,
                     const SignalKMappedValue<Real>& mapped,
                     const char* timestamp) const {
-        char source_key[24];
-        if (!view.source_key(mapped.source_id, source_key, sizeof(source_key))) return false;
+        char source_key[40];
+        if (!view.source_key(mapped.source_id, source_key, sizeof(source_key), mapped.peer)) return false;
         if (!out.append_raw("{\"value\":")) return false;
         if (!delta_writer_.write_value(out, view.model(), mapped)) return false;
         if (!out.append_raw(",\"$source\":")) return false;
@@ -317,8 +317,8 @@ private:
         bool ok = true;
         table.for_each_for(path, [&](const SourceValueEntry& entry) {
             if (!ok || !view.timestamp_current(entry.last_update_us)) return;
-            char key[24];
-            ok = view.source_key(entry.source_id, key, sizeof(key)) &&
+            char key[40];
+            ok = view.source_key(entry.source_id, key, sizeof(key), entry.peer) &&
                  (first || out.append_char(',')) && out.append_quoted(key) &&
                  out.append_raw(":{\"value\":") && signalk_write_source_value(out, entry) &&
                  out.append_raw(",\"timestamp\":") && out.append_quoted(timestamp) && out.append_char('}');
@@ -389,7 +389,7 @@ private:
         if (!out.append_char('{')) return false;
         bool first = true;
         auto write_source = [&](SourceId source_id, const char* label, const char* type) -> bool {
-            char key[24];
+            char key[40];
             if (!view.source_key(source_id, key, sizeof(key))) return false;
             if (!first && !out.append_char(',')) return false;
             first = false;
@@ -411,7 +411,7 @@ private:
                                               const SignalKTypedModelView<Real>& view,
                                               const SignalKMiniConfig& config) const {
         if (!path || !path[0] || strchr(path, '/')) return SignalKModelWriteResult::NotFound;
-        char key[24];
+        char key[40];
         if (view.source_key(0, key, sizeof(key)) && strcmp(path, key) == 0) {
             return write_source_value(out, view.source_label(0), "SignalK")
                 ? SignalKModelWriteResult::Written : SignalKModelWriteResult::WriteFailed;
@@ -495,8 +495,8 @@ private:
             if (!out.append_raw("\"mmsi\":") || !out.append_quoted(mmsi)) return false;
         }
         const bool has_position = target.latitude_deg.valid && target.longitude_deg.valid;
-        const bool has_navigation = view.ais_navigation_is_current(target) && (has_position || target.speed_over_ground_kn.valid ||
-                                    target.course_over_ground_deg.valid || target.true_heading_deg.valid);
+        const bool has_navigation = view.ais_navigation_is_current(target) && (has_position || target.local_speed() ||
+                                    target.local_course() || target.local_heading());
         if (has_navigation) {
             if (!first && !out.append_char(',')) return false;
             if (!out.append_raw("\"navigation\":")) return false;
@@ -520,13 +520,13 @@ private:
             if (!out.append_quoted(timestamp) || !out.append_char('}')) return false;
             first = false;
         }
-        if (target.speed_over_ground_kn.valid && !write_ais_number_leaf(out, first, "speedOverGround",
+        if (target.local_speed() && !write_ais_number_leaf(out, first, "speedOverGround",
                 knots_to_mps<Real>(target.speed_over_ground_kn.value), source_key, timestamp)) return false;
-        if (target.speed_over_ground_kn.valid) first = false;
-        if (target.course_over_ground_deg.valid && !write_ais_number_leaf(out, first, "courseOverGroundTrue",
+        if (target.local_speed()) first = false;
+        if (target.local_course() && !write_ais_number_leaf(out, first, "courseOverGroundTrue",
                 deg_to_rad<Real>(target.course_over_ground_deg.value), source_key, timestamp)) return false;
-        if (target.course_over_ground_deg.valid) first = false;
-        if (target.true_heading_deg.valid && !write_ais_number_leaf(out, first, "headingTrue",
+        if (target.local_course()) first = false;
+        if (target.local_heading() && !write_ais_number_leaf(out, first, "headingTrue",
                 deg_to_rad<Real>(target.true_heading_deg.value), source_key, timestamp)) return false;
         return out.append_char('}');
     }
@@ -538,7 +538,7 @@ private:
                                            const char* timestamp) const {
         const SourceId source_id = target.position_input_id ? target.position_input_id :
             (target.input_id ? target.input_id : view.current_value_source(ModelField::AisTargetsObject));
-        char source_key[24];
+        char source_key[40];
         if (!view.source_key(source_id, source_key, sizeof(source_key))) return SignalKModelWriteResult::WriteFailed;
         if (!path || path[0] == '\0') {
             return write_ais_vessel(out, target, source_key, timestamp, view)
@@ -555,8 +555,8 @@ private:
         }
         if (!view.ais_navigation_is_current(target)) return SignalKModelWriteResult::NotFound;
         if (strcmp(path, "navigation") == 0) {
-            const bool any = (target.latitude_deg.valid && target.longitude_deg.valid) || target.speed_over_ground_kn.valid ||
-                             target.course_over_ground_deg.valid || target.true_heading_deg.valid;
+            const bool any = (target.latitude_deg.valid && target.longitude_deg.valid) || target.local_speed() ||
+                             target.local_course() || target.local_heading();
             if (!any) return SignalKModelWriteResult::NotFound;
             return write_ais_navigation(out, target, source_key, timestamp)
                 ? SignalKModelWriteResult::Written : SignalKModelWriteResult::WriteFailed;
@@ -570,11 +570,11 @@ private:
             return SignalKModelWriteResult::Written;
         }
         Real value{};
-        if (strcmp(path, "navigation/speedOverGround") == 0 && target.speed_over_ground_kn.valid) {
+        if (strcmp(path, "navigation/speedOverGround") == 0 && target.local_speed()) {
             value = knots_to_mps<Real>(target.speed_over_ground_kn.value);
-        } else if (strcmp(path, "navigation/courseOverGroundTrue") == 0 && target.course_over_ground_deg.valid) {
+        } else if (strcmp(path, "navigation/courseOverGroundTrue") == 0 && target.local_course()) {
             value = deg_to_rad<Real>(target.course_over_ground_deg.value);
-        } else if (strcmp(path, "navigation/headingTrue") == 0 && target.true_heading_deg.valid) {
+        } else if (strcmp(path, "navigation/headingTrue") == 0 && target.local_heading()) {
             value = deg_to_rad<Real>(target.true_heading_deg.value);
         } else {
             return SignalKModelWriteResult::NotFound;
@@ -594,7 +594,7 @@ private:
         if (!table.target_count.valid ||
             !view.field_is_current(ModelField::AisTargetsObject, table.target_count.last_update_us)) return true;
         const SourceId source_id = view.current_value_source(ModelField::AisTargetsObject);
-        char source_key[24];
+        char source_key[40];
         if (!view.source_key(source_id, source_key, sizeof(source_key))) return false;
         for (size_t i = 0; i < table.slots(); ++i) {
             const auto& target = table.targets[i];

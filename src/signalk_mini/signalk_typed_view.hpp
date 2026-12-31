@@ -25,6 +25,7 @@ public:
     bool timestamp_current(uint64_t last_update_us) const { return timestamp_is_current(last_update_us); }
 
     bool current_value(ModelField field, SignalKMappedValue<Real>& out) const {
+        if (store_.disconnected(field)) return false;
         if (!mapper_.map_field(store_.model(), field, out) || !out.path) return false;
         if (out.last_update_us == 0 && strcmp(out.path, signalk_path::SteeringAutopilotState) == 0) {
             out.last_update_us = store_.autopilot_state_last_update_us();
@@ -33,6 +34,7 @@ public:
         if (out.last_update_us == 0 && !store_.has_value(field)) return false;
         if (!is_current(out)) return false;
         out.source_id = source_for(field, out);
+        out.peer = store_.receiver_for(field).peer;
         if (field == ModelField::AisOwnVesselObject)
             out.include_ais_navigation = timestamp_current(model().ais.own_vessel.last_position_update_us);
         return !store_.remote(out.source_id);
@@ -110,7 +112,7 @@ public:
             : "signalk-mini";
     }
 
-    bool source_key(SourceId source_id, char* dst, size_t dst_size) const {
+    bool source_key(SourceId source_id, char* dst, size_t dst_size, uint64_t peer = 0) const {
         if (!dst || dst_size == 0) return false;
         int len = 0;
         if (source_id >= FirstConnectorSourceId) {
@@ -119,7 +121,10 @@ public:
         } else {
             len = snprintf(dst, dst_size, "signalk-mini");
         }
-        return len > 0 && static_cast<size_t>(len) < dst_size;
+        if (len <= 0 || static_cast<size_t>(len) >= dst_size) return false;
+        if (!peer) return true;
+        const int n = snprintf(dst + len, dst_size - len, "-%llu", static_cast<unsigned long long>(peer));
+        return n > 0 && static_cast<size_t>(n) < dst_size - len;
     }
 
 private:

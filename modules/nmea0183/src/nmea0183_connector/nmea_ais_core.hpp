@@ -214,6 +214,8 @@ bool ais_commit_coordinates(const Report& report, Destination& destination, uint
     destination.longitude_deg = report.longitude_deg;
     destination.last_position_update_us = now_us;
     destination.position_input_id = input_id_;
+    if constexpr (std::is_same<Destination, ship_data_model::AisTargetData<Real>>::value)
+        destination.local(ship_data_model::AisField::Position);
     return true;
 }
 
@@ -227,14 +229,37 @@ void ais_update_target_from_position(ship_data_model::AisTargetTableData<Real>& 
     if (!target) return;
     if (pos.message_type.valid) target->last_message_type.set(pos.message_type.value, now_us);
     if (pos.repeat_indicator.valid) target->repeat_indicator.set(pos.repeat_indicator.value, now_us);
-    if (pos.navigation_status.valid) target->navigation_status.set(pos.navigation_status.value, now_us);
+    if (pos.navigation_status.valid) {
+        target->local(ship_data_model::AisField::Status);
+        target->navigation_status.set(pos.navigation_status.value, now_us);
+    }
     if (ais_commit_coordinates(pos, *target, now_us)) target->stale = false;
-    if (pos.speed_over_ground_kn.valid) target->speed_over_ground_kn.set(pos.speed_over_ground_kn.value, now_us);
-    if (pos.course_over_ground_deg.valid) target->course_over_ground_deg.set(pos.course_over_ground_deg.value, now_us);
-    if (pos.true_heading_deg.valid) target->true_heading_deg.set(pos.true_heading_deg.value, now_us);
+    if (pos.speed_over_ground_kn.valid) {
+        target->local(ship_data_model::AisField::Speed);
+        target->speed_over_ground_kn.set(pos.speed_over_ground_kn.value, now_us);
+    }
+    if (pos.course_over_ground_deg.valid) {
+        target->local(ship_data_model::AisField::Course);
+        target->course_over_ground_deg.set(pos.course_over_ground_deg.value, now_us);
+    }
+    if (pos.true_heading_deg.valid) {
+        target->local(ship_data_model::AisField::Heading);
+        target->true_heading_deg.set(pos.true_heading_deg.value, now_us);
+    }
+#ifndef ARDUINO
+    target->last_dynamic_update_us = now_us;
+    if (pos.rate_of_turn_deg_min.valid) {
+        target->local(ship_data_model::AisField::Turn);
+        target->rate_of_turn_deg_min.set(pos.rate_of_turn_deg_min.value, now_us);
+    }
+#endif
     if (pos.timestamp_s.valid) target->timestamp_s.set(pos.timestamp_s.value, now_us);
     target->position_accuracy = pos.position_accuracy;
     target->raim = pos.raim;
+    target->local(ship_data_model::AisField::Class);
+#ifndef ARDUINO
+    target->class_known = true;
+#endif
     target->class_b = class_b;
     target->last_seen_us = now_us;
 }
@@ -374,11 +399,18 @@ bool ais_parse_sar_aircraft_position(const char* payload,
         target->last_message_type.set(header.message_type, now_us);
         target->repeat_indicator.set(header.repeat_indicator, now_us);
         if (ais_commit_coordinates(out, *target, now_us)) target->stale = false;
-        if (out.speed_over_ground_kn.valid) target->speed_over_ground_kn.set(out.speed_over_ground_kn.value, now_us);
-        if (out.course_over_ground_deg.valid) target->course_over_ground_deg.set(out.course_over_ground_deg.value, now_us);
+        if (out.speed_over_ground_kn.valid) {
+            target->local(ship_data_model::AisField::Speed);
+            target->speed_over_ground_kn.set(out.speed_over_ground_kn.value, now_us);
+        }
+        if (out.course_over_ground_deg.valid) {
+            target->local(ship_data_model::AisField::Course);
+            target->course_over_ground_deg.set(out.course_over_ground_deg.value, now_us);
+        }
         if (out.timestamp_s.valid) target->timestamp_s.set(out.timestamp_s.value, now_us);
         target->position_accuracy = out.position_accuracy;
         target->raim = out.raim;
+        target->local(ship_data_model::AisField::Special);
         target->sar_aircraft = true;
     }
     return true;
@@ -430,6 +462,7 @@ bool ais_parse_base_station(const char* payload,
         if (ais_commit_coordinates(out, *target, now_us)) target->stale = false;
         target->position_accuracy = out.position_accuracy;
         target->raim = out.raim;
+        target->local(ship_data_model::AisField::Special);
         target->base_station = true;
     }
     return true;
@@ -487,11 +520,17 @@ bool ais_parse_static_voyage(const char* payload,
     if (target) {
         target->last_message_type.set(header.message_type, now_us);
         target->repeat_indicator.set(header.repeat_indicator, now_us);
-        if (out.ship_type.valid) target->ship_type.set(out.ship_type.value, now_us);
+        if (out.ship_type.valid) {
+            target->local(ship_data_model::AisField::ShipType);
+            target->ship_type.set(out.ship_type.value, now_us);
+        }
         if (out.imo_number.valid) target->imo_number.set(out.imo_number.value, now_us);
         target->name_input_id = input_id_;
+        target->local(ship_data_model::AisField::Name);
         nmea_copy_cstr(target->vessel_name, sizeof(target->vessel_name), out.vessel_name);
+        target->local(ship_data_model::AisField::CallSign);
         nmea_copy_cstr(target->call_sign, sizeof(target->call_sign), out.call_sign);
+        target->local(ship_data_model::AisField::Destination);
         nmea_copy_cstr(target->destination, sizeof(target->destination), out.destination);
         target->last_static_update_us = now_us;
     }
@@ -538,12 +577,23 @@ bool ais_parse_class_b_static(const char* payload,
     if (target) {
         target->last_message_type.set(header.message_type, now_us);
         target->repeat_indicator.set(header.repeat_indicator, now_us);
-        if (out.ship_type.valid) target->ship_type.set(out.ship_type.value, now_us);
+        if (out.ship_type.valid) {
+            target->local(ship_data_model::AisField::ShipType);
+            target->ship_type.set(out.ship_type.value, now_us);
+        }
         if (out.vessel_name[0]) {
             target->name_input_id = input_id_;
+            target->local(ship_data_model::AisField::Name);
             nmea_copy_cstr(target->vessel_name, sizeof(target->vessel_name), out.vessel_name);
         }
-        if (out.call_sign[0]) nmea_copy_cstr(target->call_sign, sizeof(target->call_sign), out.call_sign);
+        if (out.call_sign[0]) {
+            target->local(ship_data_model::AisField::CallSign);
+            nmea_copy_cstr(target->call_sign, sizeof(target->call_sign), out.call_sign);
+        }
+        target->local(ship_data_model::AisField::Class);
+#ifndef ARDUINO
+        target->class_known = true;
+#endif
         target->class_b = true;
         target->last_static_update_us = now_us;
     }
@@ -603,9 +653,11 @@ bool ais_parse_aid_to_navigation(const char* payload,
         target->aid_type.set(aid_type, now_us);
         if (ais_commit_coordinates(out, *target, now_us)) target->stale = false;
         target->name_input_id = input_id_;
+        target->local(ship_data_model::AisField::Name);
         nmea_copy_cstr(target->vessel_name, sizeof(target->vessel_name), out.name);
         target->position_accuracy = out.position_accuracy;
         target->raim = out.raim;
+        target->local(ship_data_model::AisField::Special);
         target->aid_to_navigation = true;
         target->last_static_update_us = now_us;
     }
@@ -649,10 +701,17 @@ bool ais_parse_long_range_broadcast(const char* payload,
     if (target) {
         target->last_message_type.set(header.message_type, now_us);
         target->repeat_indicator.set(header.repeat_indicator, now_us);
+        target->local(ship_data_model::AisField::Status);
         target->navigation_status.set(nav_status, now_us);
         if (ais_commit_coordinates(out, *target, now_us)) target->stale = false;
-        if (out.speed_over_ground_kn.valid) target->speed_over_ground_kn.set(out.speed_over_ground_kn.value, now_us);
-        if (out.course_over_ground_deg.valid) target->course_over_ground_deg.set(out.course_over_ground_deg.value, now_us);
+        if (out.speed_over_ground_kn.valid) {
+            target->local(ship_data_model::AisField::Speed);
+            target->speed_over_ground_kn.set(out.speed_over_ground_kn.value, now_us);
+        }
+        if (out.course_over_ground_deg.valid) {
+            target->local(ship_data_model::AisField::Course);
+            target->course_over_ground_deg.set(out.course_over_ground_deg.value, now_us);
+        }
         target->position_accuracy = out.position_accuracy;
         target->raim = out.raim;
     }
@@ -844,7 +903,12 @@ bool apply_ais_vdm_vdo(const NmeaSentence& sentence,
             auto* target = ais_find_or_create_target(ais.targets, header.mmsi, now_us, source);
             if (target) {
                 target->name_input_id = input_id_;
+                target->local(ship_data_model::AisField::Name);
                 nmea_copy_cstr(target->vessel_name, sizeof(target->vessel_name), ais.class_b_static.vessel_name);
+                target->local(ship_data_model::AisField::Class);
+#ifndef ARDUINO
+                target->class_known = true;
+#endif
                 target->class_b = true;
                 target->last_static_update_us = now_us;
             }
