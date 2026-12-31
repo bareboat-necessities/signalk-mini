@@ -35,6 +35,7 @@ jobs:
           restore-keys: trixie-${{ matrix.arch }}-gcc14-release-json743-
       - run: docker run --rm -v "$PWD:/src" -w /src debian:trixie bash ci/linux.sh
       - name: Install, upgrade and test both packages
+        shell: bash
         run: |
           docker run --rm -v "$PWD/dist:/dist:ro" -v "$PWD/tests/package_smoke.py:/smoke.py:ro" \
             -v "$PWD/ci/verify-linux.sh:/verify.sh:ro" debian:trixie bash /verify.sh ${{ matrix.arch }} |& tee smoke.log

@@ -40,7 +40,7 @@ Use a fresh build directory when switching profiles.
 | ubx | signalk_mini/ubx_input.hpp | store |
 | gpsd | signalk_mini/gpsd_input.hpp | store, ArduinoJson 7 |
 | publishing | signalk_mini/publisher.hpp | store, ArduinoJson 7 |
-| transport | signalk_mini/connector_runtime.hpp | Linux, libevent via pkg-config, all input targets |
+| transport | signalk_mini/connector_runtime.hpp | Linux (pkg-config) or Windows (Libevent CMake config), libevent, all input targets |
 
 Enable `SIGNALK_MINI_JSON` for GPSD and publishing or
 `SIGNALK_MINI_TRANSPORT` for transport including GPSD. The daemon enables

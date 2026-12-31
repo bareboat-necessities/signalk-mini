@@ -29,6 +29,7 @@ jobs:
           path: build-downloads
           key: sdk-24.10.5-${{ runner.arch }}-${{ strategy.job-index }}-${{ hashFiles('packaging/openwrt/targets') }}
       - id: package
+        shell: bash
         run: bash ci/openwrt.sh ${{ matrix.target }} |& tee router.log
       - uses: actions/upload-artifact@v4
         if: always()

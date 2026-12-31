@@ -3,7 +3,6 @@ on:
   pull_request:
   push:
     branches: [main]
-    tags: ['v*']
   workflow_dispatch:
   workflow_call:
 
@@ -34,6 +33,7 @@ jobs:
           path: |
             ~/.local/mini-cli
             ~/.arduino15
+            !~/.arduino15/staging
             ~/Arduino/libraries
           key: arduino-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/esp32.yml') }}
       - run: echo "$HOME/.local/mini-cli" >> "$GITHUB_PATH"

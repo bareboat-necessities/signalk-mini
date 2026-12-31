@@ -1,0 +1,67 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    uses: ./.github/workflows/ci.yml
+  runtime:
+    uses: ./.github/workflows/runtime.yml
+  firmware:
+    uses: ./.github/workflows/esp32.yml
+  linux:
+    uses: ./.github/workflows/linux.yml
+  windows:
+    uses: ./.github/workflows/windows.yml
+  openwrt:
+    uses: ./.github/workflows/openwrt.yml
+
+  assemble:
+    needs: [core, runtime, firmware, linux, windows, openwrt]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: signalk-*
+          path: incoming
+      - name: Verify all ten payloads from this run
+        run: |
+          version=$(sed -n 's/^version=//p' library.properties)
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+            git merge-base --is-ancestor HEAD origin/main
+          fi
+          python3 ci/assemble.py "$version" "$(git rev-parse HEAD)"
+          echo "Verified $version at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          cat release/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-${{ github.sha }}
+          path: release/
+          if-no-files-found: error
+
+  publish:
+    needs: assemble
+    if: github.event_name == 'push' && github.ref_protected && vars.REDISTRIBUTION_APPROVED == 'true'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-${{ github.sha }}
+      - run: |
+          sha256sum -c SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --repo "$GITHUB_REPOSITORY" --generate-notes ./*
+        env:
+          GH_TOKEN: ${{ github.token }}
