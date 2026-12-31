@@ -40,6 +40,9 @@ public:
         return server_.begin();
     }
     void tick() { server_.tick(); }
+#if !defined(ARDUINO)
+    bool run_until(bool (*stop)()) { return server_.run_until(stop); }
+#endif
     void run_forever() { server_.run_forever(); }
     ModelStore<Real>& store() { return server_.store(); }
     const ModelStore<Real>& store() const { return server_.store(); }

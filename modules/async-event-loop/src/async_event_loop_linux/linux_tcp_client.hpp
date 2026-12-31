@@ -1,15 +1,9 @@
 #pragma once
 
-#include <arpa/inet.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <netdb.h>
-#include <netinet/in.h>
+#include "async_event_loop/native_socket.hpp"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include "async_event_loop/scheduler.hpp"
 #include "async_event_loop/tcp.hpp"
@@ -21,7 +15,7 @@ class LinuxTcpClientConnection final : public ITcpConnection {
 public:
     ~LinuxTcpClientConnection() override { close(); }
 
-    bool attach(int fd, const TcpPeerInfo& peer) {
+    bool attach(evutil_socket_t fd, const TcpPeerInfo& peer) {
         close();
         fd_ = fd;
         peer_ = peer;
@@ -32,7 +26,7 @@ public:
     bool valid() const override { return fd_ >= 0; }
     void close() override {
         if (fd_ >= 0) {
-            ::close(fd_);
+            evutil_closesocket(fd_);
             fd_ = -1;
         }
         line_size_ = 0;
@@ -44,11 +38,7 @@ public:
         if (fd_ < 0) {
             return 0;
         }
-        int bytes = 0;
-        if (ioctl(fd_, FIONREAD, &bytes) == 0 && bytes > 0) {
-            return static_cast<size_t>(bytes);
-        }
-        return 0;
+        return socket_available(fd_);
     }
 
     size_t output_size() const override { return 0; }
@@ -57,9 +47,9 @@ public:
         if (fd_ < 0 || !dst || max_len == 0) {
             return 0;
         }
-        const ssize_t n = ::read(fd_, dst, max_len);
+        const auto n = ::recv(fd_, reinterpret_cast<char*>(dst), max_len, 0);
         if (n < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+            if (async_event_loop::socket_retryable()) {
                 return 0;
             }
             return -1;
@@ -75,9 +65,9 @@ public:
 #ifdef MSG_NOSIGNAL
         flags |= MSG_NOSIGNAL;
 #endif
-        const ssize_t n = ::send(fd_, src, len, flags);
+        const auto n = ::send(fd_, reinterpret_cast<const char*>(src), len, flags);
         if (n < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+            if (async_event_loop::socket_retryable()) {
                 return 0;
             }
             return -1;
@@ -89,8 +79,8 @@ public:
         if (fd_ < 0 || !dst || len == 0) {
             return false;
         }
-        const ssize_t n = ::recv(fd_, dst, len, MSG_PEEK);
-        return n == static_cast<ssize_t>(len);
+        const auto n = ::recv(fd_, reinterpret_cast<char*>(dst), len, MSG_PEEK);
+        return n == static_cast<ev_ssize_t>(len);
     }
 
     bool read_exact(uint8_t* dst, size_t len) override {
@@ -129,21 +119,17 @@ public:
         }
     }
 
-    int native_fd() const { return fd_; }
+    evutil_socket_t native_fd() const { return fd_; }
 
-    static bool set_nonblocking_fd(int fd) {
+    static bool set_nonblocking_fd(evutil_socket_t fd) {
         if (fd < 0) {
             return false;
         }
-        int flags = fcntl(fd, F_GETFL, 0);
-        if (flags < 0) {
-            return false;
-        }
-        return fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+        return evutil_make_socket_nonblocking(fd) == 0;
     }
 
 private:
-    int fd_ = -1;
+    evutil_socket_t fd_ = -1;
     TcpPeerInfo peer_;
     char line_[256]{};
     size_t line_size_ = 0;
@@ -178,14 +164,14 @@ public:
 
         int last_error = EINVAL;
         for (addrinfo* ai = results; ai; ai = ai->ai_next) {
-            const int fd = ::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+            const evutil_socket_t fd = ::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
             if (fd < 0) {
-                last_error = errno;
+                last_error = EVUTIL_SOCKET_ERROR();
                 continue;
             }
             if (!LinuxTcpClientConnection::set_nonblocking_fd(fd)) {
-                last_error = errno ? errno : EINVAL;
-                ::close(fd);
+                last_error = EVUTIL_SOCKET_ERROR();
+                evutil_closesocket(fd);
                 continue;
             }
 
@@ -198,14 +184,14 @@ public:
                 return activate_connected_fd(fd, peer);
             }
 
-            if (errno == EINPROGRESS || errno == EALREADY || errno == EWOULDBLOCK) {
+            if (connect_pending(EVUTIL_SOCKET_ERROR())) {
                 freeaddrinfo(results);
                 handler_ = &handler;
                 pending_fd_ = fd;
                 pending_peer_ = peer;
                 state_ = State::Connecting;
                 if (!loop_.add_writable_fd(pending_fd_, *this)) {
-                    const int err = errno ? errno : EINVAL;
+                    const int err = EVUTIL_SOCKET_ERROR();
                     close();
                     handler.on_error(err);
                     return false;
@@ -214,8 +200,8 @@ public:
                 return true;
             }
 
-            last_error = errno;
-            ::close(fd);
+            last_error = EVUTIL_SOCKET_ERROR();
+            evutil_closesocket(fd);
         }
 
         freeaddrinfo(results);
@@ -226,7 +212,7 @@ public:
     void close() {
         unregister_fd();
         if (pending_fd_ >= 0) {
-            ::close(pending_fd_);
+            evutil_closesocket(pending_fd_);
             pending_fd_ = -1;
         }
         connection_.close();
@@ -249,8 +235,8 @@ public:
         }
 
         uint8_t probe = 0;
-        const int fd = connection_.native_fd();
-        const ssize_t n = ::recv(fd, &probe, 1, MSG_PEEK);
+        const evutil_socket_t fd = connection_.native_fd();
+        const auto n = ::recv(fd, reinterpret_cast<char*>(&probe), 1, MSG_PEEK);
         if (n > 0) {
             handler_->on_data(connection_);
             return;
@@ -261,11 +247,11 @@ public:
             close();
             return;
         }
-        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+        if (async_event_loop::socket_retryable()) {
             return;
         }
 
-        const int err = errno;
+        const int err = EVUTIL_SOCKET_ERROR();
         ITcpClientHandler* handler = handler_;
         handler->on_error(err);
         close();
@@ -280,7 +266,7 @@ private:
 
     static void fill_peer(TcpPeerInfo& peer,
                           const sockaddr* addr,
-                          socklen_t addr_len,
+                          ev_socklen_t addr_len,
                           const char* fallback_host,
                           uint16_t fallback_port) {
         peer.port = fallback_port;
@@ -293,11 +279,11 @@ private:
         snprintf(peer.host, sizeof(peer.host), "%s", fallback_host ? fallback_host : "");
     }
 
-    bool activate_connected_fd(int fd, const TcpPeerInfo& peer) {
+    bool activate_connected_fd(evutil_socket_t fd, const TcpPeerInfo& peer) {
         connection_.attach(fd, peer);
         state_ = State::Connected;
         if (!loop_.add_readable_fd(connection_.native_fd(), *this)) {
-            const int err = errno ? errno : EINVAL;
+            const int err = EVUTIL_SOCKET_ERROR();
             ITcpClientHandler* handler = handler_;
             connection_.close();
             state_ = State::Idle;
@@ -321,9 +307,9 @@ private:
         }
 
         int err = 0;
-        socklen_t err_len = sizeof(err);
-        if (getsockopt(pending_fd_, SOL_SOCKET, SO_ERROR, &err, &err_len) != 0) {
-            err = errno ? errno : EINVAL;
+        ev_socklen_t err_len = sizeof(err);
+        if (getsockopt(pending_fd_, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &err_len) != 0) {
+            err = EVUTIL_SOCKET_ERROR();
         }
         if (err != 0) {
             ITcpClientHandler* handler = handler_;
@@ -332,7 +318,7 @@ private:
             return;
         }
 
-        const int fd = pending_fd_;
+        const evutil_socket_t fd = pending_fd_;
         const TcpPeerInfo peer = pending_peer_;
         unregister_fd();
         pending_fd_ = -1;
@@ -350,8 +336,8 @@ private:
     ITcpClientHandler* handler_ = nullptr;
     LinuxTcpClientConnection connection_;
     TcpPeerInfo pending_peer_{};
-    int pending_fd_ = -1;
-    int registered_fd_ = -1;
+    evutil_socket_t pending_fd_ = -1;
+    evutil_socket_t registered_fd_ = -1;
     State state_ = State::Idle;
 };
 

@@ -4,8 +4,17 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <memory>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <windows.h>
+#include <direct.h>
+#include <io.h>
+#else
+#include <csignal>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #include <signalk_mini.hpp>
 #include "config_loader.hpp"
@@ -14,7 +23,35 @@ namespace {
 
 constexpr const char* kConfigFileName = "signalk-mini.conf";
 constexpr const char* kUserConfigDirName = ".signalk-mini";
+#ifdef _WIN32
+constexpr const char* kHome = "APPDATA";
+HANDLE shutdown_event;
+BOOL WINAPI console_handler(DWORD type) {
+    if (type != CTRL_C_EVENT && type != CTRL_BREAK_EVENT) return FALSE;
+    return SetEvent(shutdown_event);
+}
+bool stopping() { return WaitForSingleObject(shutdown_event, 0) == WAIT_OBJECT_0; }
+struct Platform {
+    WSADATA data{};
+    bool ready = WSAStartup(MAKEWORD(2, 2), &data) == 0;
+    Platform() {
+        auto name = "Local\\signalk-mini-stop-" + std::to_string(GetCurrentProcessId());
+        shutdown_event = CreateEventA(nullptr, TRUE, FALSE, name.c_str());
+        SetConsoleCtrlHandler(console_handler, TRUE);
+    }
+    ~Platform() {
+        SetConsoleCtrlHandler(console_handler, FALSE);
+        if (shutdown_event) CloseHandle(shutdown_event);
+        if (ready) WSACleanup();
+    }
+};
+#else
+constexpr const char* kHome = "HOME";
+volatile std::sig_atomic_t stop_requested = 0;
+void request_stop(int) { stop_requested = 1; }
+bool stopping() { return stop_requested != 0; }
 constexpr const char* kEtcConfigPath = "/etc/signalk-mini/signalk-mini.conf";
+#endif
 
 enum class CliAction {
     Run,
@@ -77,16 +114,25 @@ const char* transport_to_string(signalk_mini::ConnectorTransport transport) {
 }
 
 bool file_exists(const std::string& path) {
+#ifdef _WIN32
+    return !path.empty() && ::_access(path.c_str(), 0) == 0;
+#else
     return !path.empty() && ::access(path.c_str(), F_OK) == 0;
+#endif
 }
 
 bool directory_exists(const std::string& path) {
+#ifdef _WIN32
+    const DWORD attrs = GetFileAttributesA(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY);
+#else
     struct stat st{};
     return !path.empty() && ::stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+#endif
 }
 
 std::string user_config_dir() {
-    const char* home = std::getenv("HOME");
+    const char* home = std::getenv(kHome);
     if (!home || !home[0]) return std::string();
     std::string path(home);
     if (!path.empty() && path.back() != '/') path += '/';
@@ -155,11 +201,15 @@ const char* default_config_text() {
 bool ensure_user_config_dir(std::string& error) {
     const std::string dir = user_config_dir();
     if (dir.empty()) {
-        error = "HOME is not set";
+        error = std::string(kHome) + " is not set";
         return false;
     }
     if (directory_exists(dir)) return true;
+#ifdef _WIN32
+    if (::_mkdir(dir.c_str()) == 0) return true;
+#else
     if (::mkdir(dir.c_str(), 0755) == 0) return true;
+#endif
     if (errno == EEXIST && directory_exists(dir)) return true;
     error = std::string("cannot create ") + dir + ": " + std::strerror(errno);
     return false;
@@ -169,7 +219,7 @@ bool create_default_user_config(std::string& path, std::string& error) {
     if (!ensure_user_config_dir(error)) return false;
     path = user_config_path();
     if (path.empty()) {
-        error = "HOME is not set";
+        error = std::string(kHome) + " is not set";
         return false;
     }
     if (file_exists(path)) return true;
@@ -201,10 +251,12 @@ ConfigDiscoveryResult discover_config(bool explicit_config, const char* explicit
         return result;
     }
 
+#ifndef _WIN32
     if (file_exists(kEtcConfigPath)) {
         result.path = kEtcConfigPath;
         return result;
     }
+#endif
 
     std::string error;
     if (create_default_user_config(result.path, error)) {
@@ -225,9 +277,13 @@ void print_usage(const char* argv0) {
         << "  -h, --help          Show this help and exit\n"
         << "      --version       Show version and exit\n\n"
         << "Config discovery when no explicit config is provided:\n"
+#ifdef _WIN32
+        << "  Read or create %APPDATA%/.signalk-mini/signalk-mini.conf\n\n"
+#else
         << "  1. ~/.signalk-mini/signalk-mini.conf\n"
         << "  2. " << kEtcConfigPath << "\n"
         << "  3. create ~/.signalk-mini/signalk-mini.conf with defaults\n\n"
+#endif
         << "Default endpoints:\n"
         << "  Signal K TCP:       0.0.0.0:20223\n"
         << "  Signal K WebSocket: 0.0.0.0:3001\n"
@@ -351,7 +407,7 @@ CliAction parse_args(int argc, char** argv, const char*& config_path, bool& expl
             return CliAction::ExitSuccess;
         }
         if (std::strcmp(arg, "--version") == 0) {
-            std::cout << "signalk-mini 0.1.0\n";
+            std::cout << "signalk-mini " SIGNALK_MINI_VERSION "\n";
             return CliAction::ExitSuccess;
         }
         if (std::strcmp(arg, "-c") == 0 || std::strcmp(arg, "--config") == 0) {
@@ -396,12 +452,20 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    signalk_mini::SignalKMiniApp<float> app(config_loader.config);
+#ifdef _WIN32
+    Platform platform;
+    if (!platform.ready || !shutdown_event) return 1;
+#else
+    std::signal(SIGINT, request_stop);
+    std::signal(SIGTERM, request_stop);
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
+    auto owner = std::make_unique<signalk_mini::SignalKMiniApp<float>>(config_loader.config);
+    auto& app = *owner;
     if (!app.begin()) {
         print_startup_failure(config_loader.config, app);
         return 1;
     }
     print_startup_summary(config_loader.config, discovery);
-    app.run_forever();
-    return 0;
+    return app.run_until(stopping) ? 0 : 1;
 }

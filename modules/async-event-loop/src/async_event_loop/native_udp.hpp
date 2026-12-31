@@ -1,6 +1,6 @@
 #pragma once
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
 #include "async_event_loop_linux/linux_udp_datagram_stream.hpp"
 #endif
 
@@ -10,7 +10,7 @@
 
 namespace async_event_loop {
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
 using NativeUdpDatagramStream = LinuxUdpDatagramStream;
 #endif
 

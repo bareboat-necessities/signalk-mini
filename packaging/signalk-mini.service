@@ -1,0 +1,13 @@
+[Unit]
+Description=Signal K Mini server
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/signalk-mini --config /etc/signalk-mini/signalk-mini.conf
+DynamicUser=yes
+SupplementaryGroups=dialout
+NoNewPrivileges=yes
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

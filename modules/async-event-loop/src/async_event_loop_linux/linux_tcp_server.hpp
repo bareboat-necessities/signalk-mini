@@ -1,12 +1,9 @@
 #pragma once
 
-#include <arpa/inet.h>
-#include <errno.h>
-#include <netinet/in.h>
+#include "async_event_loop/native_socket.hpp"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <sys/time.h>
 
 #include <memory>
 #include <vector>
@@ -192,7 +189,7 @@ private:
         }
         const evutil_socket_t fd = evconnlistener_get_fd(listener_);
         sockaddr_in sin{};
-        socklen_t len = sizeof(sin);
+        ev_socklen_t len = sizeof(sin);
         if (getsockname(fd, reinterpret_cast<sockaddr*>(&sin), &len) == 0) {
             bound_port_ = ntohs(sin.sin_port);
         }

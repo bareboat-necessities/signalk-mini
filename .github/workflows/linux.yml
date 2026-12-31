@@ -1,0 +1,53 @@
+name: Linux packages
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: linux-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    name: Trixie (${{ matrix.arch }})
+    timeout-minutes: 20
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            build-json
+            build-cache
+          key: trixie-${{ matrix.arch }}-gcc14-release-json743-${{ hashFiles('CMakeLists.txt', 'src/**', 'modules/**', 'linux/**') }}
+          restore-keys: trixie-${{ matrix.arch }}-gcc14-release-json743-
+      - run: docker run --rm -v "$PWD:/src" -w /src debian:trixie bash ci/linux.sh
+      - name: Install, upgrade and test both packages
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" -v "$PWD/tests/package_smoke.py:/smoke.py:ro" \
+            -v "$PWD/ci/verify-linux.sh:/verify.sh:ro" debian:trixie bash /verify.sh ${{ matrix.arch }} |& tee smoke.log
+          echo "version=$(sed -n 's/^version=//p' library.properties)" >> "$GITHUB_ENV"
+          echo "Trixie ${{ matrix.arch }} • $GITHUB_SHA • $(cat build-release/compiler.txt) • smoke passed" >> "$GITHUB_STEP_SUMMARY"
+          wc -c dist/*.deb dist/*.tar.gz >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-smoke-${{ matrix.arch }}
+          path: smoke.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signalk-mini-${{ env.version }}-linux-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error

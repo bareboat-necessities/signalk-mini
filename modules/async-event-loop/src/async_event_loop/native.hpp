@@ -7,6 +7,7 @@
 #include "async_event_loop_arduino/arduino_loop.hpp"
 
 namespace async_event_loop {
+using NativeDescriptor = int;
 using NativeClock = ArduinoClock;
 using NativeScheduler = ArduinoLoop;
 
@@ -14,11 +15,12 @@ template<size_t MaxCallbacks>
 using NativeSchedulerFor = ArduinoLoopImpl<MaxCallbacks>;
 } // namespace async_event_loop
 
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(_WIN32)
 #include "async_event_loop_linux/monotonic_clock.hpp"
 #include "async_event_loop_linux/libevent_loop.hpp"
 
 namespace async_event_loop {
+using NativeDescriptor = evutil_socket_t;
 using NativeClock = LinuxMonotonicClock;
 using NativeScheduler = LinuxLibeventLoop;
 
@@ -28,5 +30,5 @@ using NativeSchedulerFor = LinuxLibeventLoop;
 } // namespace async_event_loop
 
 #else
-#error "Unsupported pypilot-event-loop platform: define ARDUINO or build on Linux"
+#error "Unsupported pypilot-event-loop platform: define ARDUINO or build on Linux/Windows"
 #endif

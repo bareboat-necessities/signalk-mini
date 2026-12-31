@@ -78,6 +78,17 @@ public:
     }
 
     void tick() { loop_.tick(); }
+#if !defined(ARDUINO)
+    bool run_until(bool (*stop)()) {
+        auto watch = loop_.on_repeat_us(50000, [this, stop] {
+            if (stop()) loop_.request_exit();
+        });
+        if (!watch) return false;
+        loop_.run_forever();
+        loop_.remove(watch);
+        return stop();
+    }
+#endif
     void run_forever() { loop_.run_forever(); }
     ModelStore<Real>& store() { return store_; }
     const ModelStore<Real>& store() const { return store_; }
