@@ -5,6 +5,7 @@
 #include <ship_data_model.hpp>
 #include "memory_profile.hpp"
 #include "types.hpp"
+#include "fix_history.hpp"
 
 namespace signalk_mini {
 
@@ -141,6 +142,11 @@ public:
         return nullptr;
     }
 
+    void remove_positions(SourceId id) {
+        for (auto& entry : entries_)
+            if (entry.kind == SourceValueKind::Position && entry.source_id == id) entry = {};
+    }
+
     size_t count_for(const char* path) const {
         size_t count = 0;
         for (const SourceValueEntry& entry : entries_) {
@@ -214,6 +220,42 @@ public:
     const SourceValues& source_values() const { return source_values_; }
     void set_mark_observer(IModelMarkObserver* observer) { mark_observer_ = observer; }
 
+    using Fix = ship_data_model::GnssData<Real>;
+    bool commit_fix(const Fix& before, SourceId id, uint64_t now) {
+        auto& fix = model_.gnss.fix;
+        const bool loss = fix.fix_valid.revision != before.fix_valid.revision && !fix.fix_valid.value;
+        if (!history_.accept(fix, before, id, now) ||
+            (loss && before.fix_lat_deg.valid && source_id_for(ModelField::GnssFixLatDeg) != id)) {
+            fix = before;
+            return false;
+        }
+        if (loss) source_values_.remove_positions(id);
+        auto changed = [&](const auto& value, const auto& old, ModelField field) {
+            if (value.revision != old.revision || value.valid != old.valid) mark_changed(field, id, now);
+        };
+        changed(fix.fix_lat_deg, before.fix_lat_deg, ModelField::GnssFixLatDeg);
+        changed(fix.fix_lon_deg, before.fix_lon_deg, ModelField::GnssFixLonDeg);
+        changed(fix.speed_kn, before.speed_kn, ModelField::GnssSpeedKn);
+        changed(fix.track_deg, before.track_deg, ModelField::GnssTrackDeg);
+        changed(fix.vertical_speed_m_s, before.vertical_speed_m_s, ModelField::GnssVerticalSpeedMs);
+        changed(fix.timestamp_s, before.timestamp_s, ModelField::GnssTimestampS);
+        changed(fix.date_day, before.date_day, ModelField::GnssDateDay);
+        changed(fix.date_month, before.date_month, ModelField::GnssDateMonth);
+        changed(fix.date_year, before.date_year, ModelField::GnssDateYear);
+        changed(fix.fix_quality, before.fix_quality, ModelField::GnssFixQuality);
+        changed(fix.fix_type, before.fix_type, ModelField::GnssFixType);
+        changed(fix.fix_valid, before.fix_valid, ModelField::GnssFixValid);
+        changed(fix.fix_alt_msl_m, before.fix_alt_msl_m, ModelField::GnssFixAltitudeMslM);
+        changed(fix.fix_alt_hae_m, before.fix_alt_hae_m, ModelField::GnssFixAltitudeHaeM);
+        changed(fix.geoidal_separation_m, before.geoidal_separation_m, ModelField::GnssGeoidalSeparationM);
+        changed(fix.satellites_used, before.satellites_used, ModelField::GnssSatellitesUsed);
+        changed(fix.hdop, before.hdop, ModelField::GnssHdop);
+        changed(fix.declination_deg, before.declination_deg, ModelField::GnssDeclinationDeg);
+        changed(fix.dgps_age_s, before.dgps_age_s, ModelField::GnssDgpsAgeS);
+        changed(fix.dgps_station_id, before.dgps_station_id, ModelField::GnssDgpsStationId);
+        return true;
+    }
+
     void mark_changed(ModelField field, SourceId source_id, uint64_t now_us) {
         ++marked_change_count_;
         if (mark_observer_) {
@@ -232,6 +274,7 @@ public:
     }
 
 private:
+    FixHistory history_;
     Model model_{};
     ModelChangeQueue<QueueCapacity> changes_{};
     uint32_t sequence_ = 0;

@@ -153,7 +153,11 @@ public:
                 }
                 continue;
             }
-            if (!mapped_ok) continue;
+            const bool lost = change.field == ModelField::GnssFixLatDeg &&
+                change.source_id == store_.source_id_for(change.field) &&
+                store_.model().gnss.fix.fix_valid.valid && !store_.model().gnss.fix.fix_valid.value;
+            if (lost) mapped.path = signalk_path::NavigationPosition;
+            if (!mapped_ok && !lost) continue;
             if (frame.open() && change.source_id == frame_source_id && mapped.path == last_path) continue;
 
             if (frame.open() && (change.source_id != frame_source_id || frame.count() >= MaxBatchValues)) flush(sink, frame);
@@ -168,7 +172,9 @@ public:
             // last; send this change's own source value instead.
             last_path = mapped.path;
             const SourceValueEntry* own = store_.source_values().find(mapped.path, change.source_id);
-            if (own) {
+            if (lost) {
+                add_or_split(sink, frame, mapped.path, [](SignalKJsonStreamWriter& out) { return out.append_raw("null"); });
+            } else if (own) {
                 add_or_split(sink, frame, mapped.path, [&](SignalKJsonStreamWriter& out) {
                     return signalk_write_source_value(out, *own);
                 });

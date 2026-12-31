@@ -14,6 +14,7 @@
 #include <ubx.hpp>
 #if !defined(ARDUINO)
 #include <gpsd.hpp>
+#include <chrono>
 #endif
 #include "config.hpp"
 #include "connection_registry.hpp"
@@ -72,6 +73,10 @@ public:
                 slot->gpsd_input.reset(new GpsdInput<Real>(store_, connector.protocol.gpsd.device,
                                                           connector.protocol.gpsd.include_sky,
                                                           connector.protocol.gpsd.include_gst));
+                slot->gpsd_input->client().set_utc_clock([]() -> int64_t {
+                    using namespace std::chrono;
+                    return duration_cast<microseconds>(system_clock::now().time_since_epoch()).count();
+                });
             }
 #endif
             connector_slots_.push_back(std::move(slot));

@@ -41,5 +41,23 @@ int main() {
         check(!g.fix_lon_deg.valid || f.store.source_id_for(ModelField::GnssFixLonDeg) == 10,
               "Omitted longitude retains correct source if kept");
     }
+    {
+        Feed f;
+        require(f.send(rmc));
+        const auto& g = f.store.model().gnss.fix;
+        check(g.position_utc_us.valid && g.position_utc_us.value == 1798720519250000LL, "Unix microseconds");
+        const auto received = g.fix_lat_deg.last_update_us;
+        require(f.send(rmc));
+        require(f.send("GPRMC,123518.100,A,4700.000,N,01131.000,E,,,311226,,,A"));
+        require(f.send("GPRMC,123520.000,V,,,,,,,311226,,,N", 11));
+        require(!f.input.feed_line("$GPRMC,123520.000,V,,,,,,,311226,,,N*00", 10, f.now));
+        require(!f.send("GPGGA,123521,4860.0,N,01131.0,E,1,08,0.9,10,M,0,M,,"));
+        check(g.fix_valid.value && g.fix_lat_deg.last_update_us == received, "Reject duplicate, delayed, malformed and unrelated reports");
+        require(f.send("GPZDA,235959.900,31,12,2026,00,00"));
+        require(f.send("GPGGA,000000.123456,4807.0,N,01131.0,E,1,08,0.9,10,M,0,M,,"));
+        check(g.date_year.value == 2027 && g.position_utc_us.value == 1798761600123456LL, "Midnight rollover");
+        require(f.send("GPGGA,000001,4807.0,N,01131.0,E,1,08,0.9,10,M,0,M,,", 12));
+        check(!g.date_year.valid && !g.utc_us.valid && !g.position_utc_us.valid, "Unknown date stays unknown");
+    }
     return risks ? 1 : 0;
 }

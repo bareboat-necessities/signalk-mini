@@ -146,6 +146,23 @@ void test_table_is_bounded() {
 } // namespace
 
 int main() {
+    {
+        signalk_mini::SignalKMiniApp<float> app;
+        uint64_t now = 0;
+        feed(app, GpsA, "GPRMC,123519.250,A,4807.038,N,01131.000,E,022.4,084.4,311226,,,A", now);
+        signalk_mini::SignalKMiniConfig config;
+        signalk_mini::SignalKPublisher<float> publisher(app.store(), config);
+        CollectingSink sink;
+        publisher.publish_pending(sink);
+        sink.deltas.clear();
+        feed(app, GpsA, "GPRMC,123520.250,V,,,,,,,311226,,,N", now);
+        publisher.publish_pending(sink);
+        bool cleared = false;
+        for (auto& line : sink.deltas)
+            cleared |= line.find("\"navigation.position\",\"value\":null") != std::string::npos;
+        REQUIRE(cleared);
+        REQUIRE(self_vessel(full_model(app))["navigation"]["position"].isNull());
+    }
     test_single_source_has_no_values();
     test_two_gps_sources_are_both_reported();
     test_deltas_carry_each_sources_own_value();
