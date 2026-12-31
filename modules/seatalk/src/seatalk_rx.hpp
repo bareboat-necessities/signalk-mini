@@ -19,6 +19,7 @@ public:
     uint32_t unsupported_count() const { return unsupported_count_; }
     uint32_t bad_frame_count() const { return state_.bad_frame_count; }
 
+    void require_coordinate_pairs() { pairs_only_ = true; }
     void reset_stream() { state_.reset(); }
 
     bool accept_datagram(const uint8_t* bytes,
@@ -67,6 +68,12 @@ private:
             return true;
         }
         last_decoded_ = decoded;
+        if (pairs_only_ && (decoded.kind == SeaTalkDecodedKind::position_latitude ||
+                            decoded.kind == SeaTalkDecodedKind::position_longitude)) {
+            // Separate SeaTalk datagrams carry no common epoch.
+            ++decoded_count_;
+            return true;
+        }
         if (apply_seatalk_decoded(decoded, model, now_us, source)) {
             ++decoded_count_;
             return true;
@@ -75,6 +82,7 @@ private:
         return true;
     }
 
+    bool pairs_only_ = false;
     SeaTalkRxState state_;
     SeaTalkDecoded<Real> last_decoded_;
     uint32_t decoded_count_ = 0;

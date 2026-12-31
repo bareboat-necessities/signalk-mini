@@ -6,6 +6,7 @@
 #include "memory_profile.hpp"
 #include "types.hpp"
 #include "fix_history.hpp"
+#include "navigation.hpp"
 
 namespace signalk_mini {
 
@@ -192,6 +193,11 @@ public:
     static constexpr size_t FieldCount = static_cast<size_t>(ModelField::Count);
     static constexpr size_t PresenceBytes = (FieldCount + 7u) / 8u;
 
+    void set_navigation(NavigationState<Real>* state) { navigation_ = state; }
+    NavigationState<Real>* navigation() { return navigation_; }
+    NavigationSnapshot snapshot(uint64_t now_us) {
+        return navigation_ ? navigation_->snapshot(now_us, dropped_change_count()) : NavigationSnapshot{};
+    }
     Model& model() { return model_; }
     const Model& model() const { return model_; }
     ModelChangeQueue<QueueCapacity>& changes() { return changes_; }
@@ -240,6 +246,7 @@ public:
         if (loss) source_values_.remove_positions(id);
         const bool other = source_id_for(ModelField::GnssFixLatDeg) != id;
         if (loss && before.fix_lat_deg.valid && other) {
+            if (navigation_) navigation_->invalidate(id, Quantity::Position, now);
             fix = before;
             return false;
         }
@@ -280,6 +287,7 @@ public:
 
     void mark_changed(ModelField field, SourceId source_id, uint64_t now_us) {
         ++marked_change_count_;
+        if (navigation_) navigation_->record(field, source_id, now_us, model_);
         if (mark_observer_) {
             const size_t index = static_cast<size_t>(field);
             const bool had_value = has_value(field);
@@ -302,6 +310,7 @@ public:
     }
 
 private:
+    NavigationState<Real>* navigation_ = nullptr;
     FixHistory history_;
     Model model_{};
     ModelChangeQueue<QueueCapacity> changes_{};

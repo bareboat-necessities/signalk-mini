@@ -22,6 +22,7 @@ public:
           dsc_pending_commit_(false),
           dsc_pending_started_us_(0),
           dsc_pending_source_(ship_data_model::SensorSource::none) {
+        seatalk_receiver_.require_coordinate_pairs();
         last_apb_sender_id_[0] = '\0';
         last_apb_sender_id_[1] = '\0';
         last_apb_sender_id_[2] = '\0';
