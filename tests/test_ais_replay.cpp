@@ -1,4 +1,5 @@
 #include <chrono>
+#include <signalk_mini/publisher.hpp>
 #include "replay.hpp"
 // Synthetic 168-bit type 1 AIS reports, varying only MMSI.
 static std::string position_report(unsigned mmsi) {
@@ -69,6 +70,26 @@ int main() {
         ship_data_model::ais_mark_targets_stale_older_than(table,f.now,f.now);
         ship_data_model::ais_expire_targets_older_than(table,f.now,f.now);
         check(events[1] == count-1 && events[2] == count-1 && table.target_count.value == 1, "Stale and expiry events");
+    }
+    {
+        Feed f;
+        const auto report = position_report(234567890);
+        const auto first = "AIVDM,2,1,7,B,5" + report.substr(report.find(",A,")+4,6) + "2Fe3t<4hk7;=@E=B1HE=<Dh000000,0";
+        const auto second = "AIVDM,2,2,7,B,000U1PR347?os;B0DPSlP00000000000000,2";
+        require(f.send(report,10,'!') && f.send(first,10,'!') && f.send(second,10,'!'));
+        require(f.store.model().ais.static_voyage.mmsi.value == 234567890);
+        struct Sink {
+            std::string data;
+            void write_signal_k_delta(const char* s, size_t n) { data.append(s,n); }
+        } sink;
+        SignalKMiniConfig config;
+        SignalKPublisher<double> publisher(f.store, config);
+        publisher.publish_pending(sink);
+        check(sink.data.find("navigation.position") != std::string::npos, "Static update preserves pending position");
+        sink.data.clear();
+        require(f.send(first,10,'!') && f.send(second,10,'!'));
+        publisher.publish_pending(sink);
+        check(sink.data.find("navigation.position") == std::string::npos, "Static data cannot refresh a published position");
     }
     return risks ? 1 : 0;
 }
