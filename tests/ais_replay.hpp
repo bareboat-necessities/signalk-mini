@@ -12,13 +12,13 @@ struct Feed {
     ModelStore<double> store;
     Nmea0183Input<double> input{store};
     uint64_t now = 0;
-    bool send(const std::string& body, SourceId id = 10, char prefix = '$') {
+    bool send(const std::string& body, SourceId id = 10, char prefix = '$', uint64_t peer = 0) {
         char checksum[4];
         std::snprintf(checksum, sizeof checksum, "*%02X",
                       static_cast<unsigned>(nmea0183_connector::nmea_checksum_body(body.c_str())));
         const auto line = prefix + body + checksum;
         now += 1000000;
-        return input.feed_line(line.c_str(), id, now, true);
+        return input.feed_line(line.c_str(), id, now, true, ship_data_model::SensorSource::tcp, peer);
     }
 };
 static void require(bool ok) {

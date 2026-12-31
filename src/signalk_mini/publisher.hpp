@@ -135,10 +135,11 @@ public:
         // navigation.position) are queued as separate changes; send it once.
         const char* last_path = nullptr;
         ModelChange change;
+        uint16_t slot;
         size_t processed = 0;
         const size_t max_changes = static_cast<size_t>(config_.publisher.max_changes_per_tick);
 
-        while (processed < max_changes && store_.changes().pop(change)) {
+        while (processed < max_changes && store_.changes().pop(change, &slot)) {
             ++processed;
 
             const char* source_label = label_for_source(change.source_id);
@@ -148,7 +149,13 @@ public:
             if (change.field == ModelField::AisTargetsObject ||
                 (mapped_ok && mapped.kind == SignalKMappedValueKind::Object && mapped.object_kind == SignalKObjectKind::AisTargets)) {
                 flush(sink, frame);
-                for (uint8_t i = 0; i < ship_data_model::AIS_TARGET_TABLE_CAPACITY; ++i) {
+                const auto& table = store_.model().ais.targets;
+                if (slot != UINT16_MAX) {
+                    if (slot < table.slots() && table.targets[slot].input_id == change.source_id)
+                        publish_ais_target(sink, frame, timestamp, source_label, slot, nullptr);
+                    continue;
+                }
+                for (size_t i = 0; i < table.slots(); ++i) {
                     publish_ais_target(sink, frame, timestamp, source_label, i, nullptr);
                 }
                 continue;
@@ -226,9 +233,9 @@ public:
         if (send_ais) {
             const char* source_label = view.source_label(store_.source_id_for(ModelField::AisTargetsObject));
             const uint16_t first = resume.position > SnapshotAisCursorBase ? resume.position : SnapshotAisCursorBase;
-            for (uint16_t position = first; position < SnapshotCursorEnd; ++position) {
+            for (uint16_t position = first; position < SnapshotAisCursorBase + ais_table.slots(); ++position) {
                 tracking.enter(position);
-                const uint8_t slot = static_cast<uint8_t>(position - SnapshotAisCursorBase);
+                const size_t slot = position - SnapshotAisCursorBase;
                 if (!publish_ais_target(sink, frame, timestamp, source_label, slot, &view)) return tracking.refused();
             }
         }
@@ -454,12 +461,13 @@ private:
                             SignalKDeltaFrame& frame,
                             const char* timestamp,
                             const char* source_label,
-                            uint8_t slot,
+                            size_t slot,
                             const SignalKTypedModelView<Real>* current_view) {
         const auto& target = store_.model().ais.targets.targets[slot];
         if (!target.occupied || (current_view && !current_view->ais_target_is_current(target)) ||
             !target.mmsi.valid || !is_vessel_mmsi(target.mmsi.value)) return true;
 
+        if (target.input_id) source_label = label_for_source(target.input_id);
         char mmsi[10];
         if (!format_mmsi(mmsi, sizeof(mmsi), target.mmsi.value)) return true;
         char target_context[64];
@@ -477,21 +485,23 @@ private:
                     (!out.append_raw("\"name\":") || !out.append_quoted(target.vessel_name) || !out.append_char(','))) return false;
                 return out.append_raw("\"mmsi\":") && out.append_quoted(mmsi) && out.append_char('}');
             })) return false;
-        if (target.latitude_deg.valid && target.longitude_deg.valid &&
+        const bool live = !target.stale && (current_view ? current_view->timestamp_current(target.last_position_update_us)
+                                                         : target.last_position_update_us == target.last_seen_us);
+        if (live && target.latitude_deg.valid && target.longitude_deg.valid &&
             !add("navigation.position", [&](SignalKJsonStreamWriter& out) {
                 return out.append_raw("{\"latitude\":") && out.append_real(target.latitude_deg.value) &&
                        out.append_raw(",\"longitude\":") && out.append_real(target.longitude_deg.value) &&
                        out.append_char('}');
             })) return false;
-        if (target.speed_over_ground_kn.valid &&
+        if (live && target.speed_over_ground_kn.valid &&
             !add("navigation.speedOverGround", [&](SignalKJsonStreamWriter& out) {
                 return out.append_real(knots_to_mps<Real>(target.speed_over_ground_kn.value));
             })) return false;
-        if (target.course_over_ground_deg.valid &&
+        if (live && target.course_over_ground_deg.valid &&
             !add("navigation.courseOverGroundTrue", [&](SignalKJsonStreamWriter& out) {
                 return out.append_real(deg_to_rad<Real>(target.course_over_ground_deg.value));
             })) return false;
-        if (target.true_heading_deg.valid &&
+        if (live && target.true_heading_deg.valid &&
             !add("navigation.headingTrue", [&](SignalKJsonStreamWriter& out) {
                 return out.append_real(deg_to_rad<Real>(target.true_heading_deg.value));
             })) return false;

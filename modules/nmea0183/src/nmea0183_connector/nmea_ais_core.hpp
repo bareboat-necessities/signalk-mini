@@ -191,45 +191,8 @@ ship_data_model::AisTargetData<Real>* ais_find_or_create_target(ship_data_model:
                                                                  int32_t mmsi,
                                                                  uint64_t now_us,
                                                                  ship_data_model::SensorSource source) {
-    for (uint8_t i = 0; i < ship_data_model::AIS_TARGET_TABLE_CAPACITY; ++i) {
-        auto& target = table.targets[i];
-        if (target.occupied && target.mmsi.valid && target.mmsi.value == mmsi) {
-            target.last_seen_us = now_us;
-            set_source(target.source, source);
-            return &target;
-        }
-    }
-
-    uint8_t slot = ship_data_model::AIS_TARGET_TABLE_CAPACITY;
-    for (uint8_t i = 0; i < ship_data_model::AIS_TARGET_TABLE_CAPACITY; ++i) {
-        if (!table.targets[i].occupied) {
-            slot = i;
-            break;
-        }
-    }
-
-    if (slot == ship_data_model::AIS_TARGET_TABLE_CAPACITY) {
-        uint64_t oldest = table.targets[0].last_seen_us;
-        slot = 0;
-        for (uint8_t i = 1; i < ship_data_model::AIS_TARGET_TABLE_CAPACITY; ++i) {
-            if (table.targets[i].last_seen_us < oldest) {
-                oldest = table.targets[i].last_seen_us;
-                slot = i;
-            }
-        }
-        table.replacement_count.set(table.replacement_count.value + 1, now_us);
-        table.overflow_count.set(table.overflow_count.value + 1, now_us);
-        table.targets[slot] = ship_data_model::AisTargetData<Real>{};
-    } else {
-        const int32_t count = table.target_count.valid ? table.target_count.value : 0;
-        table.target_count.set(count + 1, now_us);
-    }
-
-    auto& target = table.targets[slot];
-    target.occupied = true;
-    target.mmsi.set(mmsi, now_us);
-    target.first_seen_us = now_us;
-    target.last_seen_us = now_us;
+    auto& target = table.touch(mmsi, now_us);
+    target.input_id = input_id_;
     set_source(target.source, source);
     return &target;
 }
@@ -264,6 +227,7 @@ void ais_update_target_from_position(ship_data_model::AisTargetTableData<Real>& 
     target->position_accuracy = pos.position_accuracy;
     target->raim = pos.raim;
     target->class_b = class_b;
+    target->stale = false;
     target->last_position_update_us = now_us;
     target->last_seen_us = now_us;
 }
@@ -400,6 +364,7 @@ bool ais_parse_sar_aircraft_position(const char* payload,
         target->position_accuracy = out.position_accuracy;
         target->raim = out.raim;
         target->sar_aircraft = true;
+        target->stale = false;
         target->last_position_update_us = now_us;
     }
     return true;
@@ -450,6 +415,7 @@ bool ais_parse_base_station(const char* payload,
         target->position_accuracy = out.position_accuracy;
         target->raim = out.raim;
         target->base_station = true;
+        target->stale = false;
         target->last_position_update_us = now_us;
     }
     return true;
@@ -620,6 +586,7 @@ bool ais_parse_aid_to_navigation(const char* payload,
         target->position_accuracy = out.position_accuracy;
         target->raim = out.raim;
         target->aid_to_navigation = true;
+        target->stale = false;
         target->last_position_update_us = now_us;
         target->last_static_update_us = now_us;
     }
@@ -667,6 +634,7 @@ bool ais_parse_long_range_broadcast(const char* payload,
         if (out.course_over_ground_deg.valid) target->course_over_ground_deg.set(out.course_over_ground_deg.value, now_us);
         target->position_accuracy = out.position_accuracy;
         target->raim = out.raim;
+        target->stale = false;
         target->last_position_update_us = now_us;
     }
     return true;

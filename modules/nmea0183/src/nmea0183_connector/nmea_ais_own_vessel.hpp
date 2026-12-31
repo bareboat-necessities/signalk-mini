@@ -2,21 +2,6 @@
 
 // Included inside Nmea0183RxConnector after nmea_ais.hpp.
 
-void ais_remove_target_by_mmsi(ship_data_model::AisTargetTableData<Real>& table,
-                               int32_t mmsi,
-                               uint64_t now_us) {
-    for (uint8_t i = 0; i < ship_data_model::AIS_TARGET_TABLE_CAPACITY; ++i) {
-        auto& target = table.targets[i];
-        if (target.occupied && target.mmsi.valid && target.mmsi.value == mmsi) {
-            target = ship_data_model::AisTargetData<Real>{};
-            if (table.target_count.valid && table.target_count.value > 0) {
-                table.target_count.set(table.target_count.value - 1, now_us);
-            }
-            return;
-        }
-    }
-}
-
 bool ais_enough_bits(size_t payload_len, int32_t fill_bits, size_t bit_count) const {
     const size_t total = payload_len * 6u;
     if (fill_bits < 0 || static_cast<size_t>(fill_bits) > total) return false;
@@ -613,6 +598,8 @@ bool apply_ais_vdm_vdo_with_own_vessel(const NmeaSentence& sentence,
 
     if (own_sentence) {
         ship_data_model::DataModel<Real> scratch;
+        if (have_header && model.ais.own_vessel.mmsi.value == header.mmsi)
+            scratch.ais.own_vessel = model.ais.own_vessel;
         if (have_header && header.message_type == AIS_MESSAGE_TYPE_STATIC_DATA_REPORT) ais_reset_type24_merge_if_new_mmsi(scratch.ais, header.mmsi);
         const bool parsed = control
             ? apply_ais_control_vdm_vdo(sentence, scratch, now_us, source)
@@ -634,5 +621,7 @@ bool apply_ais_vdm_vdo_with_own_vessel(const NmeaSentence& sentence,
 
     if (control) ais_update_control_enhanced_fields(payload, payload_len, fill_bits, header, now_us, model.ais);
     else ais_update_enhanced_fields(payload, payload_len, fill_bits, header, now_us, source, model.ais);
+    if (model.ais.targets.find(header.mmsi) >= 0)
+        model.ais.targets.notify(ship_data_model::AisEvent::Updated, header.mmsi, now_us);
     return true;
 }

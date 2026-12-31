@@ -25,8 +25,8 @@ public:
     static_assert(Capacity > 0, "ModelChangeQueue capacity must be greater than zero");
     static_assert(Capacity <= MaxSupportedModelChangeQueueCapacity, "ModelChangeQueue capacity exceeds compact index range");
 
-    bool push(const ModelChange& change) {
-        if (coalesce(change)) return true;
+    bool push(const ModelChange& change, uint16_t slot = UINT16_MAX) {
+        if (coalesce(change, slot)) return true;
 
         if (count_ == Capacity) {
             tail_ = advance(tail_);
@@ -34,6 +34,7 @@ public:
             ++dropped_count_;
         }
         items_[head_] = change;
+        slots_[head_] = slot;
         head_ = advance(head_);
         ++count_;
         ++enqueued_count_;
@@ -41,9 +42,10 @@ public:
         return true;
     }
 
-    bool pop(ModelChange& change) {
+    bool pop(ModelChange& change, uint16_t* slot = nullptr) {
         if (count_ == 0) return false;
         change = items_[tail_];
+        if (slot) *slot = slots_[tail_];
         tail_ = advance(tail_);
         --count_;
         return true;
@@ -63,12 +65,12 @@ private:
         return next == Capacity ? 0 : next;
     }
 
-    bool coalesce(const ModelChange& change) {
+    bool coalesce(const ModelChange& change, uint16_t slot) {
         for (uint16_t offset = 0; offset < count_; ++offset) {
             const uint16_t reverse_offset = static_cast<uint16_t>(count_ - 1u - offset);
             const uint16_t index = static_cast<uint16_t>((tail_ + reverse_offset) % Capacity);
             ModelChange& existing = items_[index];
-            if (existing.field == change.field && existing.source_id == change.source_id) {
+            if (existing.field == change.field && existing.source_id == change.source_id && slots_[index] == slot) {
                 existing.timestamp_ms = change.timestamp_ms;
                 existing.sequence = change.sequence;
                 ++coalesced_count_;
@@ -79,6 +81,7 @@ private:
     }
 
     ModelChange items_[Capacity]{};
+    uint16_t slots_[Capacity]{};
     uint16_t head_ = 0;
     uint16_t tail_ = 0;
     uint16_t count_ = 0;
@@ -228,7 +231,10 @@ public:
             autopilot_state_source_id_ = source_id;
         }
         ModelChange change{field, source_id, model_change_timestamp_ms(now_us), ++sequence_};
-        changes_.push(change);
+        uint16_t slot = UINT16_MAX;
+        if (field == ModelField::AisTargetsObject && model_.ais.targets.last_slot >= 0)
+            slot = static_cast<uint16_t>(model_.ais.targets.last_slot);
+        changes_.push(change, slot);
     }
 
 private:

@@ -463,7 +463,7 @@ private:
         const auto& table = view.model().ais.targets;
         if (!table.target_count.valid ||
             !view.field_is_current(ModelField::AisTargetsObject, table.target_count.last_update_us)) return nullptr;
-        for (uint8_t i = 0; i < ship_data_model::AIS_TARGET_TABLE_CAPACITY; ++i) {
+        for (size_t i = 0; i < table.slots(); ++i) {
             const auto& target = table.targets[i];
             if (!target.occupied || !view.ais_target_is_current(target) ||
                 !target.mmsi.valid || !is_vessel_mmsi(target.mmsi.value)) continue;
@@ -480,7 +480,7 @@ private:
     bool write_ais_vessel(SignalKJsonStreamWriter& out,
                           const ship_data_model::AisTargetData<Real>& target,
                           const char* source_key,
-                          const char* timestamp) const {
+                          const char* timestamp, bool live) const {
         if (!out.append_char('{')) return false;
         bool first = true;
         char mmsi[10];
@@ -495,8 +495,8 @@ private:
             if (!out.append_raw("\"mmsi\":") || !out.append_quoted(mmsi)) return false;
         }
         const bool has_position = target.latitude_deg.valid && target.longitude_deg.valid;
-        const bool has_navigation = has_position || target.speed_over_ground_kn.valid ||
-                                    target.course_over_ground_deg.valid || target.true_heading_deg.valid;
+        const bool has_navigation = live && (has_position || target.speed_over_ground_kn.valid ||
+                                    target.course_over_ground_deg.valid || target.true_heading_deg.valid);
         if (has_navigation) {
             if (!first && !out.append_char(',')) return false;
             if (!out.append_raw("\"navigation\":")) return false;
@@ -536,11 +536,11 @@ private:
                                            const char* path,
                                            const SignalKTypedModelView<Real>& view,
                                            const char* timestamp) const {
-        const SourceId source_id = view.current_value_source(ModelField::AisTargetsObject);
+        const SourceId source_id = target.input_id ? target.input_id : view.current_value_source(ModelField::AisTargetsObject);
         char source_key[24];
         if (!view.source_key(source_id, source_key, sizeof(source_key))) return SignalKModelWriteResult::WriteFailed;
         if (!path || path[0] == '\0') {
-            return write_ais_vessel(out, target, source_key, timestamp)
+            return write_ais_vessel(out, target, source_key, timestamp, !target.stale && view.timestamp_current(target.last_position_update_us))
                 ? SignalKModelWriteResult::Written : SignalKModelWriteResult::WriteFailed;
         }
         if (strcmp(path, "name") == 0 && target.vessel_name[0]) {
@@ -552,6 +552,7 @@ private:
             if (!format_mmsi(mmsi, sizeof(mmsi), target.mmsi.value)) return SignalKModelWriteResult::WriteFailed;
             return out.append_quoted(mmsi) ? SignalKModelWriteResult::Written : SignalKModelWriteResult::WriteFailed;
         }
+        if (target.stale || !view.timestamp_current(target.last_position_update_us)) return SignalKModelWriteResult::NotFound;
         if (strcmp(path, "navigation") == 0) {
             const bool any = (target.latitude_deg.valid && target.longitude_deg.valid) || target.speed_over_ground_kn.valid ||
                              target.course_over_ground_deg.valid || target.true_heading_deg.valid;
@@ -594,7 +595,7 @@ private:
         const SourceId source_id = view.current_value_source(ModelField::AisTargetsObject);
         char source_key[24];
         if (!view.source_key(source_id, source_key, sizeof(source_key))) return false;
-        for (uint8_t i = 0; i < ship_data_model::AIS_TARGET_TABLE_CAPACITY; ++i) {
+        for (size_t i = 0; i < table.slots(); ++i) {
             const auto& target = table.targets[i];
             if (!target.occupied || !view.ais_target_is_current(target) ||
                 !target.mmsi.valid || !is_vessel_mmsi(target.mmsi.value)) continue;
@@ -605,7 +606,8 @@ private:
             if (key_len <= 0 || static_cast<size_t>(key_len) >= sizeof(vessel_key)) return false;
             if (strcmp(vessel_key, view.vessel_key()) == 0) continue;
             if (!out.append_char(',') || !out.append_quoted(vessel_key) || !out.append_char(':')) return false;
-            if (!write_ais_vessel(out, target, source_key, timestamp)) return false;
+            if (!view.source_key(target.input_id ? target.input_id : source_id, source_key, sizeof(source_key))) return false;
+            if (!write_ais_vessel(out, target, source_key, timestamp, !target.stale && view.timestamp_current(target.last_position_update_us))) return false;
         }
         return true;
     }

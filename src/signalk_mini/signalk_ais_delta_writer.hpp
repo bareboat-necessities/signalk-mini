@@ -14,7 +14,7 @@ class SignalKAisDeltaWriter {
 public:
     bool write_targets(const ship_data_model::DataModel<Real>& model, JsonObject object) const {
         bool any = false;
-        for (uint8_t i = 0; i < ship_data_model::AIS_TARGET_TABLE_CAPACITY; ++i) {
+        for (size_t i = 0; i < model.ais.targets.slots(); ++i) {
             const auto& t = model.ais.targets.targets[i];
             if (!t.occupied || !t.mmsi.valid) continue;
             char key[16];

@@ -93,6 +93,8 @@ public:
 #endif
     }
 
+    uint64_t sender() const { return sender_; }
+
     int read(uint8_t* dst, size_t max_len) override {
 #if defined(ARDUINO)
         (void)dst;
@@ -100,7 +102,10 @@ public:
         return 0;
 #else
         if (fd_ < 0 || !dst || max_len == 0) return 0;
-        const ssize_t n = ::recv(fd_, dst, max_len, 0);
+        sockaddr_in from{};
+        socklen_t length = sizeof(from);
+        const ssize_t n = ::recvfrom(fd_, dst, max_len, 0, reinterpret_cast<sockaddr*>(&from), &length);
+        sender_ = (static_cast<uint64_t>(from.sin_addr.s_addr) << 16) | from.sin_port;
         if (n < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return 0;
             return -1;
@@ -162,6 +167,7 @@ public:
     }
 
 private:
+    uint64_t sender_ = 0;
 #if !defined(ARDUINO)
     int fd_ = -1;
     sockaddr_in remote_addr_{};

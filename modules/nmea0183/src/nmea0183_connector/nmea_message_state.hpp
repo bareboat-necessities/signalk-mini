@@ -30,6 +30,8 @@ struct NmeaMessageStampedInt {
 
 template<uint16_t TextBytes>
 struct NmeaMultipartMessageRecordT {
+    uint64_t peer = 0;
+    uint8_t input_id = 0;
     NmeaMessageSource source;
     char sentence_id[4] = {0};
     char talker_id[3] = {0};

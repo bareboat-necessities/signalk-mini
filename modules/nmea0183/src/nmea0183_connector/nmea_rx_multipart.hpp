@@ -49,6 +49,8 @@ void reset_multipart_record(Multipart& record) {
 
 template<typename Multipart>
 void copy_multipart_identity(const NmeaSentence& sentence, Multipart& record) {
+    record.input_id = input_id_;
+    record.peer = peer_;
     nmea_copy_span(record.sentence_id, sizeof(record.sentence_id), sentence.sentence);
     nmea_copy_span(record.talker_id, sizeof(record.talker_id), sentence.talker);
     nmea_copy_span(record.message_id, sizeof(record.message_id), sentence.fragment.message_id);
@@ -57,6 +59,7 @@ void copy_multipart_identity(const NmeaSentence& sentence, Multipart& record) {
 
 template<typename Multipart>
 bool multipart_record_matches(const NmeaSentence& sentence, const Multipart& record) const {
+    if (record.input_id != input_id_ || record.peer != peer_) return false;
     if (!record.in_progress && !record.complete) return false;
     if (!nmea_span_equals(sentence.sentence, record.sentence_id)) return false;
     if (!nmea_span_equals(sentence.talker, record.talker_id)) return false;
@@ -69,7 +72,7 @@ void cleanup_ais_multipart_slots(uint64_t now_us, uint64_t timeout_us = NMEA_AIS
     if (timeout_us == 0u) return;
     for (uint8_t i = 0; i < NMEA_AIS_MULTIPART_SLOT_COUNT; ++i) {
         auto& slot = state_.ais_messages[i];
-        if (!slot.in_progress || slot.last_update_us == 0u) continue;
+        if (!slot.in_progress) continue;
         if (now_us < slot.last_update_us || now_us - slot.last_update_us <= timeout_us) continue;
         reset_multipart_record(slot);
         state_.ais_multipart_stale_count.set(state_.ais_multipart_stale_count.value + 1, now_us);
@@ -108,7 +111,7 @@ void cleanup_navtex_multipart_slots(uint64_t now_us, uint64_t timeout_us = NMEA_
     if (timeout_us == 0u) return;
     for (uint8_t i = 0; i < NMEA_NAVTEX_MULTIPART_SLOT_COUNT; ++i) {
         auto& slot = state_.navtex_messages[i];
-        if (!slot.in_progress || slot.last_update_us == 0u) continue;
+        if (!slot.in_progress) continue;
         if (now_us < slot.last_update_us || now_us - slot.last_update_us <= timeout_us) continue;
         reset_multipart_record(slot);
         state_.navtex_multipart_stale_count.set(state_.navtex_multipart_stale_count.value + 1, now_us);
@@ -161,7 +164,9 @@ void update_multipart_record(const NmeaSentence& sentence, Multipart& record, ui
         mark_bad_multipart_fragment(sentence, record, now_us, source);
         return;
     }
-    if (!sentence.fragment.is_first() && !matched_existing) {
+    if (!sentence.fragment.is_first() && (!matched_existing || record.input_id != input_id_ || record.peer != peer_ ||
+        (record.in_progress && record.total_fragments.value != sentence.fragment.total) ||
+        (now_us >= record.last_update_us && now_us - record.last_update_us > NMEA_AIS_MULTIPART_STALE_TIMEOUT_US))) {
         mark_bad_multipart_fragment(sentence, record, now_us, source);
         return;
     }
