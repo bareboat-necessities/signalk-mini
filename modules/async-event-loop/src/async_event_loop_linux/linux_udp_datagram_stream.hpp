@@ -1,13 +1,9 @@
 #pragma once
 
-#include <arpa/inet.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <netinet/in.h>
+#include "async_event_loop/native_socket.hpp"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include "async_event_loop/udp.hpp"
 
@@ -27,9 +23,9 @@ public:
 
         const int yes = 1;
         if (reuse_address) {
-            setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+            setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&yes), sizeof(yes));
         }
-        setsockopt(fd_, SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
+        setsockopt(fd_, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&yes), sizeof(yes));
 
         sockaddr_in sin{};
         sin.sin_family = AF_INET;
@@ -39,13 +35,16 @@ public:
             close();
             return false;
         }
-        set_nonblocking();
+        if (evutil_make_socket_nonblocking(fd_) != 0) {
+            close();
+            return false;
+        }
         return true;
     }
 
     void close() {
         if (fd_ >= 0) {
-            ::close(fd_);
+            evutil_closesocket(fd_);
             fd_ = -1;
         }
         has_remote_ = false;
@@ -92,11 +91,11 @@ public:
             return 0;
         }
         sockaddr_in from{};
-        socklen_t from_len = sizeof(from);
-        const ssize_t n = ::recvfrom(fd_, dst, max_len, 0,
+        ev_socklen_t from_len = sizeof(from);
+        const auto n = ::recvfrom(fd_, reinterpret_cast<char*>(dst), max_len, 0,
                                      reinterpret_cast<sockaddr*>(&from), &from_len);
         if (n < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+            if (async_event_loop::socket_retryable()) {
                 return 0;
             }
             return -1;
@@ -110,17 +109,17 @@ public:
 
     bool readable() const override { return fd_ >= 0; }
     bool valid() const override { return fd_ >= 0; }
-    int native_fd() const override { return fd_; }
+    evutil_socket_t native_fd() const override { return fd_; }
 
 private:
     int send_to_sockaddr(const uint8_t* src, size_t len, const sockaddr_in& sin) {
         if (fd_ < 0 || !src || len == 0) {
             return 0;
         }
-        const ssize_t n = ::sendto(fd_, src, len, 0,
+        const auto n = ::sendto(fd_, reinterpret_cast<const char*>(src), len, 0,
                                    reinterpret_cast<const sockaddr*>(&sin), sizeof(sin));
         if (n < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+            if (async_event_loop::socket_retryable()) {
                 return 0;
             }
             return -1;
@@ -128,17 +127,7 @@ private:
         return static_cast<int>(n);
     }
 
-    void set_nonblocking() {
-        if (fd_ < 0) {
-            return;
-        }
-        int flags = fcntl(fd_, F_GETFL, 0);
-        if (flags >= 0) {
-            fcntl(fd_, F_SETFL, flags | O_NONBLOCK);
-        }
-    }
-
-    int fd_ = -1;
+    evutil_socket_t fd_ = -1;
     sockaddr_in remote_{};
     bool has_remote_ = false;
 };

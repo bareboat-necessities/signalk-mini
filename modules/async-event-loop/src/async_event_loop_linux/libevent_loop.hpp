@@ -2,7 +2,7 @@
 
 #include <assert.h>
 #include <stdint.h>
-#include <sys/time.h>
+#include "async_event_loop/native_socket.hpp"
 #include <event2/event.h>
 
 #include <memory>
@@ -104,17 +104,17 @@ public:
         return removed;
     }
 
-    bool add_readable_fd(int fd, IRuntimeTask& task) {
+    bool add_readable_fd(evutil_socket_t fd, IRuntimeTask& task) {
         compact_removed_events();
         return add_fd(fd, EV_READ | EV_PERSIST, task);
     }
 
-    bool add_writable_fd(int fd, IRuntimeTask& task) {
+    bool add_writable_fd(evutil_socket_t fd, IRuntimeTask& task) {
         compact_removed_events();
         return add_fd(fd, EV_WRITE | EV_PERSIST, task);
     }
 
-    bool remove_fd(int fd, IRuntimeTask& task) {
+    bool remove_fd(evutil_socket_t fd, IRuntimeTask& task) {
         bool removed = false;
         for (auto& entry : fd_events_) {
             FdEvent* item = entry.get();
@@ -163,11 +163,11 @@ private:
         LinuxLibeventLoop* loop = nullptr;
         IRuntimeTask* task = nullptr;
         event* ev = nullptr;
-        int fd = -1;
+        evutil_socket_t fd = -1;
         bool removed = false;
     };
 
-    bool add_fd(int fd, short flags, IRuntimeTask& task) {
+    bool add_fd(evutil_socket_t fd, short flags, IRuntimeTask& task) {
         if (!base_ || fd < 0) {
             return false;
         }
@@ -277,8 +277,8 @@ private:
 
     static timeval timeval_from_us(uint64_t us) {
         timeval tv;
-        tv.tv_sec = static_cast<time_t>(us / 1000000ULL);
-        tv.tv_usec = static_cast<suseconds_t>(us % 1000000ULL);
+        tv.tv_sec = static_cast<decltype(tv.tv_sec)>(us / 1000000ULL);
+        tv.tv_usec = static_cast<decltype(tv.tv_usec)>(us % 1000000ULL);
         return tv;
     }
 

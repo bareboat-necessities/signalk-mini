@@ -3,6 +3,8 @@
 #if defined(ARDUINO)
 #include <Arduino.h>
 #include "async_event_loop_arduino/arduino_serial_stream.hpp"
+#elif defined(_WIN32)
+#include "async_event_loop_windows/serial_stream.hpp"
 #else
 #include <unistd.h>
 #include "async_event_loop_linux/linux_fd_stream.hpp"
@@ -29,6 +31,8 @@ public:
 private:
     ArduinoSerialStream serial_;
 };
+#elif defined(_WIN32)
+using NativeSerialStream = WindowsSerialStream;
 #else
 using NativeSerialStream = LinuxSerialStream;
 

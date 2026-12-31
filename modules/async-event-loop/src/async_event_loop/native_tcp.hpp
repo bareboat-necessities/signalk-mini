@@ -1,6 +1,6 @@
 #pragma once
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
 #include "async_event_loop_linux/linux_tcp_server.hpp"
 #include "async_event_loop_linux/linux_tcp_client.hpp"
 #endif
@@ -11,7 +11,7 @@
 
 namespace async_event_loop {
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
 using NativeTcpServer = LinuxTcpServer;
 using NativeTcpConnection = LinuxTcpConnection;
 using NativeTcpClient = LinuxTcpClient;

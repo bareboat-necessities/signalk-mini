@@ -45,7 +45,7 @@ public:
     virtual bool valid() const = 0;
 
     virtual bool is_datagram() const { return false; }
-    virtual int native_fd() const { return -1; }
+    virtual NativeDescriptor native_fd() const { return -1; }
 };
 
 /**
@@ -317,8 +317,8 @@ private:
         ++callback_generations_[handle.slot];
     }
 
-    bool register_readiness_or_poll(int fd, IRuntimeTask& task, uint64_t cooperative_poll_us) {
-#if defined(__linux__)
+    bool register_readiness_or_poll(NativeDescriptor fd, IRuntimeTask& task, uint64_t cooperative_poll_us) {
+#if defined(__linux__) || defined(_WIN32)
         if (fd >= 0) {
             return scheduler_.add_readable_fd(fd, task);
         }
