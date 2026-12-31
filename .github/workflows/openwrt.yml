@@ -1,0 +1,42 @@
+name: OpenWrt
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: router-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  router:
+    name: Router (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-matrix')) && '["x86/64","mediatek/filogic","ramips/mt7621"]' || '["x86/64"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y build-essential libncurses-dev zlib1g-dev gawk flex bison gettext libssl-dev rsync unzip file wget zstd qemu-system-x86 python3-setuptools
+      - uses: actions/cache@v4
+        with:
+          path: build-downloads
+          key: sdk-24.10.5-${{ runner.arch }}-${{ strategy.job-index }}-${{ hashFiles('packaging/openwrt/targets') }}
+      - id: package
+        run: bash ci/openwrt.sh ${{ matrix.target }} |& tee router.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: router-log-${{ strategy.job-index }}
+          path: router.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: dist/
+          if-no-files-found: error
