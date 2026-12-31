@@ -82,6 +82,9 @@ case $arch in
     mipsel*) grep 'Machine:.*MIPS' elf.txt; grep 'little endian' elf.txt ;;
 esac
 cd "$work/ib"
+# Keep opkg signature and package hash validation enabled. Fetch the
+# release feeds from the same mirror as the large SDK archives.
+sed -i 's|https://downloads.openwrt.org/|https://mirror.math.princeton.edu/pub/openwrt/|g' repositories.conf
 coverage="cross-compiled and installed offline"
 if [[ $arch == x86_64 ]]; then
     mkdir -p files/etc
@@ -89,22 +92,23 @@ if [[ $arch == x86_64 ]]; then
     cat > files/etc/rc.local <<GUEST
 #!/bin/sh
 exec >/dev/console 2>&1
+trap 'poweroff -f' EXIT
+echo "Checking the procd service before the loopback fixture"
 sleep 3
 pid=\$(pidof signalk-mini) || exit 1
 echo "Idle procd daemon"
-grep VmRSS /proc/\$pid/status
+grep VmRSS /proc/\$pid/status || exit 1
 /etc/init.d/signalk-mini stop
 python3 /smoke.py /usr/bin/signalk-mini $version && echo MINI_SMOKE_OK
-poweroff -f
 GUEST
     chmod +x files/etc/rc.local
     make image PROFILE="$profile" PACKAGES="signalk-mini python3" FILES="$PWD/files" ROOTFS_PARTSIZE=256
     gzip -dc bin/targets/x86/64/*generic-ext4-combined.img.gz > disk.img
     timeout -k 10 180 qemu-system-x86_64 -m 512 -nographic -no-reboot -nic none \
         -drive file=disk.img,format=raw,if=virtio |& tee boot.log
-    grep -q MINI_SMOKE_OK boot.log
+    grep -aq MINI_SMOKE_OK boot.log
     coverage="installed and smoke tested in QEMU"
-    grep VmRSS boot.log >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+    grep -a VmRSS boot.log >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
 else
     make manifest PROFILE="$profile" PACKAGES=signalk-mini | tee manifest
     grep '^signalk-mini ' manifest
