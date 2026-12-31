@@ -108,3 +108,18 @@ jobs:
           cmake -S examples/native -B embedded -DMINI_SOURCE="${{ github.workspace }}"
           cmake --build embedded --config Debug
           ctest --test-dir embedded -C Debug --output-on-failure
+
+  signal-k-client:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - name: Install WebSocket-enabled curl and build dependencies
+        run: |
+          apt-get update
+          apt-get install -y ca-certificates git cmake g++ python3 pkg-config libevent-dev libconfig-dev libcurl4-openssl-dev
+      - uses: actions/checkout@v4
+      - name: Verify client against mock server and daemon
+        run: |
+          cmake -S . -B build -DSIGNALK_MINI_CLIENT=ON -DSIGNALK_MINI_STRICT_WARNINGS=ON
+          cmake --build build --parallel 2 --target test_signalk_client signalk-mini
+          ctest --test-dir build --output-on-failure -R 'test_signalk_client|test_client_against_mini'

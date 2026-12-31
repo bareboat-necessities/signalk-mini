@@ -142,6 +142,7 @@ public:
         while (processed < max_changes && store_.changes().pop(change, &slot)) {
             ++processed;
 
+            if (change.field != ModelField::AisTargetsObject && store_.remote(store_.source_id_for(change.field))) continue;
             const char* source_label = label_for_source(change.source_id);
             SignalKMappedValue<Real> mapped;
             const bool mapped_ok = change.field != ModelField::AisTargetsObject &&
@@ -472,7 +473,7 @@ private:
                             size_t slot,
                             const SignalKTypedModelView<Real>* current_view, bool position_pending = true) {
         const auto& target = store_.model().ais.targets.targets[slot];
-        if (!target.occupied || (current_view && !current_view->ais_target_is_current(target)) ||
+        if (store_.remote(target.input_id) || !target.occupied || (current_view && !current_view->ais_target_is_current(target)) ||
             !target.mmsi.valid || !is_vessel_mmsi(target.mmsi.value)) return true;
 
         if (target.input_id) source_label = label_for_source(target.input_id);

@@ -33,7 +33,7 @@ public:
         if (out.last_update_us == 0 && !store_.has_value(field)) return false;
         if (!is_current(out)) return false;
         out.source_id = source_for(field, out);
-        return true;
+        return !store_.remote(out.source_id);
     }
 
     // current_value() restricted to the field that wins its Signal K path.
@@ -75,6 +75,7 @@ public:
 
     template<typename Target>
     bool ais_target_is_current(const Target& target) const {
+        if (store_.remote(target.input_id)) return false;
         uint64_t last_update_us = target.last_seen_us;
         if (target.last_position_update_us > last_update_us) last_update_us = target.last_position_update_us;
         if (target.last_static_update_us > last_update_us) last_update_us = target.last_static_update_us;
