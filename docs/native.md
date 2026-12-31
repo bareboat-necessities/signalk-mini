@@ -60,3 +60,5 @@ distributed with an application. No repository-wide license or separate
 license grants for these six local modules were found in this checkout.
 The maintainer needs to confirm redistribution terms before downstream
 distribution. Installing this package does not establish a license.
+
+See [navigation selection](navigation.md) and the optional [receive-only Signal K client](signalk-client.md).

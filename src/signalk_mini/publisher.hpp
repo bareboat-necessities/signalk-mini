@@ -165,6 +165,9 @@ public:
             else if (change.fix_lost && change.field != ModelField::GnssFixValid) continue;
             if (change.fix_lost && change.field == ModelField::GnssFixValid) mapped.boolean = false;
             if (!mapped_ok && !lost) continue;
+            const auto current = store_.source_id_for(change.field);
+            const auto* own = current == change.source_id ? nullptr : store_.source_values().find(mapped.path, change.source_id);
+            if (store_.remote(current) && !own && !change.fix_lost) continue;
             if (frame.open() && change.source_id == frame_source_id && mapped.path == last_path) continue;
 
             if (frame.open() && (change.source_id != frame_source_id || frame.count() >= MaxBatchValues)) flush(sink, frame);
@@ -178,7 +181,6 @@ public:
             // For a multi-source path the model holds whichever source wrote
             // last; send this change's own source value instead.
             last_path = mapped.path;
-            const SourceValueEntry* own = store_.source_values().find(mapped.path, change.source_id);
             if (lost) {
                 add_or_split(sink, frame, mapped.path, [](SignalKJsonStreamWriter& out) { return out.append_raw("null"); });
             } else if (change.fix_lost) {
@@ -479,8 +481,8 @@ private:
         // position is queued. Publish each part under its own origin.
         const SourceId position_source = target.position_input_id ? target.position_input_id : target.input_id;
         const SourceId identity_source = target.name_input_id ? target.name_input_id : target.input_id;
-        const bool identity = !pending || pending->source_id == identity_source;
-        const bool live = !target.stale &&
+        const bool identity = !store_.remote(identity_source) && (!pending || pending->source_id == identity_source);
+        const bool live = !store_.remote(position_source) && !target.stale &&
             (!current_view || current_view->timestamp_current(target.last_position_update_us)) &&
             (!pending || (pending->ais_position && pending->source_id == position_source));
         if (!identity && !live) return true;

@@ -195,6 +195,8 @@ public:
     static constexpr size_t FieldCount = static_cast<size_t>(ModelField::Count);
     static constexpr size_t PresenceBytes = (FieldCount + 7u) / 8u;
 
+    void receive_only(SourceId id) { remote_[id / 8] |= 1u << (id % 8); }
+    bool remote(SourceId id) const { return (remote_[id / 8] & (1u << (id % 8))) != 0; }
     void set_navigation(NavigationState<Real>* state) { navigation_ = state; }
     NavigationState<Real>* navigation() { return navigation_; }
     NavigationSnapshot snapshot(uint64_t now_us) {
@@ -290,6 +292,10 @@ public:
     void mark_changed(ModelField field, SourceId source_id, uint64_t now_us) {
         ++marked_change_count_;
         if (navigation_) navigation_->record(field, source_id, now_us, model_);
+        if (remote(source_id)) {
+            record_current(field, source_id);
+            return;
+        }
         if (mark_observer_) {
             const size_t index = static_cast<size_t>(field);
             const bool had_value = has_value(field);
@@ -315,6 +321,7 @@ public:
 
 private:
     NavigationState<Real>* navigation_ = nullptr;
+    uint8_t remote_[32]{};
     FixHistory history_;
     Model model_{};
     ModelChangeQueue<QueueCapacity> changes_{};
