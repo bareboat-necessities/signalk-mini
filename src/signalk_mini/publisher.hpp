@@ -474,15 +474,15 @@ private:
                             size_t slot,
                             const SignalKTypedModelView<Real>* current_view, const ModelChange* pending = nullptr) {
         const auto& target = store_.model().ais.targets.targets[slot];
-        if (store_.remote(target.input_id) || !target.occupied || (current_view && !current_view->ais_target_is_current(target)) ||
+        if (!target.occupied || (current_view && !current_view->ais_target_is_current(target)) ||
             !target.mmsi.valid || !is_vessel_mmsi(target.mmsi.value)) return true;
 
         // A static message can arrive from another receiver while a
         // position is queued. Publish each part under its own origin.
         const SourceId position_source = target.position_input_id ? target.position_input_id : target.input_id;
         const SourceId identity_source = target.name_input_id ? target.name_input_id : target.input_id;
-        const bool identity = !pending || pending->source_id == identity_source;
-        const bool live = !target.stale &&
+        const bool identity = !store_.remote(identity_source) && (!pending || pending->source_id == identity_source);
+        const bool live = !store_.remote(position_source) && !target.stale &&
             (!current_view || current_view->timestamp_current(target.last_position_update_us)) &&
             (!pending || (pending->ais_position && pending->source_id == position_source));
         if (!identity && !live) return true;

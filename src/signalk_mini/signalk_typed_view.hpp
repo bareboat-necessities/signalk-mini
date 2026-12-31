@@ -76,8 +76,20 @@ public:
     }
 
     template<typename Target>
+    bool ais_navigation_is_current(const Target& target) const {
+        const auto id = target.position_input_id ? target.position_input_id : target.input_id;
+        return !store_.remote(id) && !target.stale && timestamp_current(target.last_position_update_us);
+    }
+
+    template<typename Target>
+    bool ais_name_is_local(const Target& target) const {
+        return !store_.remote(target.name_input_id ? target.name_input_id : target.input_id);
+    }
+
+    template<typename Target>
     bool ais_target_is_current(const Target& target) const {
-        if (store_.remote(target.input_id)) return false;
+        if (store_.remote(target.input_id) && !ais_name_is_local(target) && !ais_navigation_is_current(target))
+            return false;
         uint64_t last_update_us = target.last_seen_us;
         if (target.last_position_update_us > last_update_us) last_update_us = target.last_position_update_us;
         if (target.last_static_update_us > last_update_us) last_update_us = target.last_static_update_us;

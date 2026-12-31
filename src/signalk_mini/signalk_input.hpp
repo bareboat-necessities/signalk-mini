@@ -132,6 +132,7 @@ private:
         target.input_id = id;
         target.source.value = ship_data_model::SensorSource::signalk;
         if (position) {
+            target.position_input_id = id;
             target.stale = value.isNull();
             if (target.stale) target.latitude_deg.valid = target.longitude_deg.valid = false;
             else {
@@ -140,6 +141,7 @@ private:
                 target.last_position_update_us = now;
             }
         } else {
+            target.name_input_id = id;
             snprintf(target.vessel_name, sizeof(target.vessel_name), "%s", value | "");
             target.last_static_update_us = now;
         }
