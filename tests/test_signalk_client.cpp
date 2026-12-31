@@ -1,5 +1,6 @@
 #include <signalk_mini/signalk_client.hpp>
 #include <signalk_mini/publisher.hpp>
+#include <signalk_mini/signalk_full_model_writer.hpp>
 #include <thread>
 #include <cstdlib>
 #include <cstdio>
@@ -82,6 +83,40 @@ int main(int argc, char** argv) {
         SignalKPublisher<double> pub(store,config);
         struct Sink { void write_signal_k_delta(const char*,size_t) { std::abort(); } } sink;
         pub.publish_current(sink,0,true);
+
+        // Static and dynamic data for a vessel may have different origins.
+        auto& target = store.model().ais.targets.touch(234567890,10);
+        target.input_id = target.name_input_id = 10;
+        std::snprintf(target.vessel_name,sizeof(target.vessel_name),"local-name");
+        target.last_static_update_us = 10;
+        store.mark_changed(ModelField::AisTargetsObject,10,10);
+        struct Capture {
+            std::string data;
+            void write_signal_k_delta(const char* s, size_t n) { data.append(s,n); }
+        } capture;
+        pub.publish_pending(capture);
+        pub.publish_current(capture,0,true);
+        REQUIRE(capture.data.find("local-name") != std::string::npos);
+        REQUIRE(capture.data.find("navigation.position") == std::string::npos);
+        char json[8192];
+        SignalKFullModelWriter<double> rest;
+        REQUIRE(rest.write(json,sizeof(json),store,config) > 0);
+        REQUIRE(std::string(json).find("local-name") != std::string::npos);
+        REQUIRE(std::string(json).find("\"latitude\"") == std::string::npos);
+
+        target.latitude_deg.set(42,11);
+        target.longitude_deg.set(9,11);
+        target.last_position_update_us = 11;
+        target.position_input_id = 10;
+        store.mark_changed(ModelField::AisTargetsObject,10,11);
+        REQUIRE(input.delta(R"({"context":"vessels.urn:mrn:imo:mmsi:234567890","updates":[{"values":[{"path":"name","value":"remote-name"}]}]})",12,utc));
+        capture.data.clear();
+        pub.publish_pending(capture);
+        REQUIRE(capture.data.find("navigation.position") != std::string::npos);
+        REQUIRE(capture.data.find("remote-name") == std::string::npos);
+        REQUIRE(rest.write(json,sizeof(json),store,config) > 0);
+        REQUIRE(std::string(json).find("\"latitude\":42") != std::string::npos);
+        REQUIRE(std::string(json).find("remote-name") == std::string::npos);
     }
     curl_global_cleanup();
 }
