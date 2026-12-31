@@ -156,12 +156,18 @@ int main() {
         publisher.publish_pending(sink);
         sink.deltas.clear();
         feed(app, GpsA, "GPRMC,123520.250,V,,,,,,,311226,,,N", now);
+        REQUIRE(self_vessel(full_model(app))["navigation"]["position"].isNull());
+        feed(app, GpsB, "GPGGA,123521,4900.000,N,01131.000,E,1,08,0.9,30,M,0,M,,", now);
         publisher.publish_pending(sink);
         bool cleared = false;
         for (auto& line : sink.deltas)
             cleared |= line.find("\"navigation.position\",\"value\":null") != std::string::npos;
         REQUIRE(cleared);
-        REQUIRE(self_vessel(full_model(app))["navigation"]["position"].isNull());
+        feed(app, GpsA, "GPRMC,123522,A,4807.038,N,01131.000,E,022.4,084.4,311226,,,A", now);
+        feed(app, GpsB, "GPGGA,123522,4900.000,N,01131.000,E,1,08,0.9,30,M,0,M,,", now);
+        feed(app, GpsA, "GPGGA,123522,4807.038,N,01131.000,E,1,08,0.9,12,M,0,M,,", now);
+        REQUIRE(app.store().model().gnss.fix.fix_alt_hae_m.value == 30);
+        REQUIRE(app.store().model().gnss.fix.fix_lat_deg.value == 49);
     }
     test_single_source_has_no_values();
     test_two_gps_sources_are_both_reported();
