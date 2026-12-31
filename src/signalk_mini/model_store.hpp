@@ -360,6 +360,19 @@ public:
         changed(d.vdop, before.vdop, ModelField::GnssDopActiveVdop);
     }
 
+    // Call only for a completed sky report. Missing observations are not
+    // writes, even when the previous report arrived in this same batch.
+    void mark_sky(ReceiverId id, uint64_t now) {
+        const auto& sky = model_.gnss.sky_view;
+        mark_changed(ModelField::GnssSatellitesInView, id, now);
+        if (!sky.observation_count) return;
+        const auto& first = sky.observations[0];
+        if (first.satellite_id_valid) mark_changed(ModelField::GnssSatellitePrn0, id, now);
+        if (first.elevation_valid) mark_changed(ModelField::GnssSatelliteElevationDeg0, id, now);
+        if (first.azimuth_valid) mark_changed(ModelField::GnssSatelliteAzimuthDeg0, id, now);
+        if (first.cn0_valid) mark_changed(ModelField::GnssSatelliteSnrDb0, id, now);
+    }
+
     using Fix = ship_data_model::GnssData<Real>;
     bool commit_fix(const Fix& before, ReceiverId id, uint64_t now, bool standalone = false) {
         auto& fix = model_.gnss.fix;
@@ -384,6 +397,7 @@ public:
                 changes_.push(lost, UINT16_MAX, id.peer);
             }
             fix = before;
+            lose_motion(id, now, true);
             return false;
         }
         if (position && fix.fix_lat_deg.revision == before.fix_lat_deg.revision &&
@@ -404,8 +418,12 @@ public:
         };
         changed(fix.fix_lat_deg, before.fix_lat_deg, ModelField::GnssFixLatDeg);
         changed(fix.fix_lon_deg, before.fix_lon_deg, ModelField::GnssFixLonDeg);
-        changed(fix.speed_kn, before.speed_kn, ModelField::GnssSpeedKn);
-        changed(fix.track_deg, before.track_deg, ModelField::GnssTrackDeg);
+        if (loss) {
+            lose_motion(id, now, true);
+        } else {
+            changed(fix.speed_kn, before.speed_kn, ModelField::GnssSpeedKn);
+            changed(fix.track_deg, before.track_deg, ModelField::GnssTrackDeg);
+        }
         changed(fix.vertical_speed_m_s, before.vertical_speed_m_s, ModelField::GnssVerticalSpeedMs);
         changed(fix.timestamp_s, before.timestamp_s, ModelField::GnssTimestampS);
         changed(fix.date_day, before.date_day, ModelField::GnssDateDay);
@@ -425,6 +443,21 @@ public:
         return true;
     }
 
+    void lose_motion(ReceiverId id, uint64_t now, bool fix_loss = false) {
+        if (remote(id.source) || (fix_loss && navigation_ && navigation_->independent_motion(id))) return;
+        // A void VTG at startup has nothing to withdraw. A fix loss already
+        // emits its own event and clears dependent measurements in selection.
+        auto withdraw = [&](ModelField field, Quantity q, const auto& stamp) {
+            const bool current = stamp.valid && has_value(field) && receiver_for(field) == id;
+            const bool cached = source_values_.find(instrument_path(field), id.source, id.peer);
+            if (!fix_loss && navigation_ && navigation_->latest(id, q).valid)
+                navigation_->invalidate(id, q, now);
+            if (current || cached) unavailable(field, id, now);
+        };
+        withdraw(ModelField::GnssSpeedKn, Quantity::SpeedOverGroundKn, model_.gnss.fix.speed_kn);
+        withdraw(ModelField::GnssTrackDeg, Quantity::CourseTrueDeg, model_.gnss.fix.track_deg);
+    }
+
     // Keep the previous instrument available for REST even without optional
     // navigation selection. The publisher must still send the losing peer's null.
     void instrument(ModelField field, Quantity q, ship_data_model::Stamped<Real>& stamp,
@@ -438,16 +471,13 @@ public:
             return;
         }
         if (navigation_) navigation_->invalidate(id, q, now);
-        source_values_.remove(id, path);
-        if (receiver_for(field) == id) restore_instrument(field);
-        ++marked_change_count_;
-        ModelChange change{field, id.source, model_change_timestamp_ms(now), ++sequence_};
-        change.unavailable = true;
-        changes_.push(change, UINT16_MAX, id.peer);
+        unavailable(field, id, now);
     }
     void restore_instrument(ModelField field) {
         ship_data_model::Stamped<Real>* stamp = nullptr;
         switch (field) {
+        case ModelField::GnssSpeedKn: stamp = &model_.gnss.fix.speed_kn; break;
+        case ModelField::GnssTrackDeg: stamp = &model_.gnss.fix.track_deg; break;
         case ModelField::WindApparentDirectionDeg: stamp = &model_.wind.apparent.direction_deg; break;
         case ModelField::WindApparentSpeedKn: stamp = &model_.wind.apparent.speed_kn; break;
         case ModelField::WindTrueAngleDeg: stamp = &model_.wind.true_angle_deg; break;
@@ -456,7 +486,8 @@ public:
         default: return;
         }
         stamp->valid = false;
-        const double scale = field == ModelField::WindApparentSpeedKn || field == ModelField::WindTrueSpeedKn
+        const double scale = field == ModelField::GnssSpeedKn || field == ModelField::WindApparentSpeedKn ||
+                             field == ModelField::WindTrueSpeedKn
                            ? knots_to_mps(1.0) : deg_to_rad(1.0);
         source_values_.for_each_for(instrument_path(field), [&](const SourceValueEntry& entry) {
             if (!stamp->valid || entry.last_update_us > stamp->last_update_us) {
@@ -468,6 +499,8 @@ public:
     static const char* instrument_path(ModelField field) {
         using namespace signalk_path;
         switch (field) {
+        case ModelField::GnssSpeedKn: return NavigationSpeedOverGround;
+        case ModelField::GnssTrackDeg: return NavigationCourseOverGroundTrue;
         case ModelField::WindApparentDirectionDeg: return EnvironmentWindAngleApparent;
         case ModelField::WindApparentSpeedKn: return EnvironmentWindSpeedApparent;
         case ModelField::WindTrueAngleDeg: return EnvironmentWindAngleTrueWater;
@@ -484,6 +517,14 @@ public:
         if (remote(source_id)) {
             record_current(field, id);
             return;
+        }
+        if (field == ModelField::GnssSpeedKn || field == ModelField::GnssTrackDeg) {
+            const auto& fix = model_.gnss.fix;
+            const bool speed = field == ModelField::GnssSpeedKn;
+            const auto& stamp = speed ? fix.speed_kn : fix.track_deg;
+            if (stamp.valid)
+                source_values_.record({now_us, speed ? knots_to_mps(double(stamp.value)) : deg_to_rad(double(stamp.value)),
+                                       0, instrument_path(field), id.source, SourceValueKind::Number, id.peer});
         }
         if (mark_observer_) {
             const size_t index = static_cast<size_t>(field);
@@ -509,6 +550,15 @@ public:
     }
 
 private:
+    void unavailable(ModelField field, ReceiverId id, uint64_t now) {
+        source_values_.remove(id, instrument_path(field));
+        if (receiver_for(field) == id) restore_instrument(field);
+        ++marked_change_count_;
+        ModelChange change{field, id.source, model_change_timestamp_ms(now), ++sequence_};
+        change.unavailable = true;
+        changes_.push(change, UINT16_MAX, id.peer);
+    }
+
     NavigationState<Real>* navigation_ = nullptr;
     uint8_t remote_[32]{};
     FixHistory history_;

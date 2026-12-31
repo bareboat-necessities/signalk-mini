@@ -68,7 +68,11 @@ See [navigation selection](navigation.md) and the optional [receive-only Signal 
 
 For client-enabled C++20 consumption see [the chart adapter](../examples/native/chart.cpp).
 It maps optional fields, source age and UTC independently using a small local
-stand-in for the chart API. Run `python3 ci/client.py` from the checkout to
+stand-in for the chart API. The [mapping helper](../examples/native/chart_mapping.hpp)
+uses fresh numeric quality when available. Without it, a valid position
+confirmed by an active RMC at the same epoch maps to a standard fix.
+Heading changes leave the original position time and receipt intact.
+Run `python3 ci/client.py` from the checkout to
 build the C++17 client and exercise both installed and source C++20 targets.
 The [client requirements](signalk-client.md) apply only with the client enabled.
 

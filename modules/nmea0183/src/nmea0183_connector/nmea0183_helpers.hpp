@@ -138,12 +138,12 @@ inline bool parse_real(const char* field, size_t length, double& out) {
     if (!field || length == 0) return false;
     char local[32];
     size_t n = length;
-    if (n >= sizeof(local)) n = sizeof(local) - 1;
+    if (n >= sizeof(local)) return false;
     memcpy(local, field, n);
     local[n] = '\0';
     char* end = nullptr;
     double v = strtod(local, &end);
-    if (end == local) return false;
+    if (end != local + n || !isfinite(v)) return false;
     out = v;
     return true;
 }
@@ -152,7 +152,7 @@ inline bool parse_real(const char* field, size_t length, float& out) {
     double v = 0.0;
     if (!parse_real(field, length, v)) return false;
     out = static_cast<float>(v);
-    return true;
+    return isfinite(out);
 }
 
 inline bool parse_real(NmeaSpan field, float& out) {
@@ -188,8 +188,8 @@ inline bool parse_degrees(NmeaSpan field, float& out_deg) {
 }
 
 inline float wrap_360_deg(float v) {
-    while (v >= 360.0f) v -= 360.0f;
-    while (v < 0.0f) v += 360.0f;
+    if (v >= 360.0f || v < 0.0f) v = fmodf(v, 360.0f);
+    if (v < 0.0f) v += 360.0f;
     return v;
 }
 

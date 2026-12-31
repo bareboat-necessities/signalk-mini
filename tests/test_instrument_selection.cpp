@@ -135,5 +135,40 @@ int main() {
         check(view.current_value(ModelField::WindApparentSpeedKn,speed) && speed.peer == 1 &&
               speed.last_update_us == first && near(speed.number,knots_to_mps(5.0)), "REST uses surviving wind and its original age");
     }
+    {
+        Rig r;
+        SignalKMiniConfig cfg;
+        SignalKPublisher<double> pub(r.f.store,cfg);
+        struct Sink {
+            std::string data;
+            void write_signal_k_delta(const char* bytes, size_t n) { data.append(bytes,n); }
+        } sink;
+        require(r.f.send("GPVTG,90,T,,M,3,N,5.56,K",10,'$',1));
+        require(r.f.send("GPVTG,120,T,,M,7,N,12.964,K,A",10,'$',2));
+        require(r.f.send("GPVTG,272,T,,M,18,N,33.336,K,N",10,'$',2));
+        pub.publish_pending(sink);
+        check(sink.data.find(R"("path":"navigation.speedOverGround","value":null)") != std::string::npos &&
+              sink.data.find(R"("path":"navigation.courseOverGroundTrue","value":null)") != std::string::npos &&
+              r.f.store.receiver_for(ModelField::GnssSpeedKn).peer == 1 &&
+              near(r.f.store.model().gnss.fix.speed_kn.value,3), "VTG loss publishes nulls and restores surviving peer");
+    }
+    {
+        Rig r;
+        require(r.f.send("GPGSV,1,1,01,04,40,083,45",10,'$',1));
+        auto report = [&](const char* first) {
+            require(r.f.send(first,10,'$',2));
+            require(r.f.send("GPGSV,2,2,05,09,30,040,30",10,'$',2));
+        };
+        report("GPGSV,2,1,05,05,40,083,,06,50,020,48,07,40,030,46,08,30,040,44");
+        SignalKMiniConfig cfg;
+        SignalKMappedValue<double> snr;
+        auto current_snr = [&] {
+            SignalKTypedModelView<double> view(r.f.store,cfg,r.f.now);
+            return view.current_value(ModelField::GnssSatelliteSnrDb0,snr);
+        };
+        check(!current_snr(), "Missing first satellite SNR cannot come from the final fragment");
+        report("GPGSV,2,1,05,05,40,083,42,06,50,020,48,07,40,030,46,08,30,040,44");
+        check(current_snr() && snr.peer == 2 && snr.number == 42, "First satellite SNR recovers with its peer");
+    }
     return risks ? 1 : 0;
 }

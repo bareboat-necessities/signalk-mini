@@ -44,7 +44,7 @@ public:
                 continue;
             }
             store_.mark_gnss_details(report, source_id, now_us);
-            if (ubx::has_update(updates, ubx::UpdateKind::Sky)) mark_sky(source_id, now_us);
+            if (ubx::has_update(updates, ubx::UpdateKind::Sky)) store_.mark_sky(source_id, now_us);
             any = true;
         }
         return any;
@@ -64,29 +64,6 @@ public:
     ubx::Receiver<Real>& receiver() { return receiver_; }
 
 private:
-    void mark(ModelField field, ReceiverId source_id, uint64_t now_us) {
-        store_.mark_changed(field, source_id, now_us);
-    }
-
-    template<typename T>
-    void mark_if_updated(const ship_data_model::Stamped<T>& value,
-                         ModelField field,
-                         ReceiverId source_id,
-                         uint64_t now_us) {
-        if (value.valid && value.last_update_us == now_us) mark(field, source_id, now_us);
-    }
-
-    void mark_sky(ReceiverId source_id, uint64_t now_us) {
-        const auto& sky = store_.model().gnss.sky_view;
-        mark_if_updated(sky.satellites_in_view, ModelField::GnssSatellitesInView, source_id, now_us);
-        if (sky.last_update_us == now_us && sky.observation_count > 0) {
-            mark(ModelField::GnssSatellitePrn0, source_id, now_us);
-            mark(ModelField::GnssSatelliteElevationDeg0, source_id, now_us);
-            mark(ModelField::GnssSatelliteAzimuthDeg0, source_id, now_us);
-            mark(ModelField::GnssSatelliteSnrDb0, source_id, now_us);
-        }
-    }
-
     ModelStore<Real, QueueCapacity>& store_;
     ReceiverId stream_;
     ubx::Receiver<Real> receiver_;

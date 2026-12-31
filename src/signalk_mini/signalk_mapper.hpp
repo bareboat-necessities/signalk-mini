@@ -376,7 +376,8 @@ private:
 
     bool map_sky_satellite_id(const ship_data_model::DataModel<Real>& model, size_t index, const char* path, SignalKMappedValue<Real>& out) const {
         const auto& sky = model.gnss.sky_view;
-        if (index < sky.observation_count && sky.observations[index].satellite_id_valid) {
+        if (index < sky.observation_count) {
+            if (!sky.observations[index].satellite_id_valid) return false;
             return map_number_value(static_cast<Real>(sky.observations[index].satellite_id), path, out);
         }
         if (index < 4) return map_int(model.gnss.satellites_in_view.satellite_prn[index], path, out);
@@ -395,6 +396,8 @@ private:
             if (field == SkyField::Elevation && observation.elevation_valid) return map_number_value(observation.elevation_deg, path, out, transform);
             if (field == SkyField::Azimuth && observation.azimuth_valid) return map_number_value(observation.azimuth_true_deg, path, out, transform);
             if (field == SkyField::Cn0 && observation.cn0_valid) return map_number_value(observation.cn0_db_hz, path, out, transform);
+            // The matching slot in the last GSV fragment may describe another satellite.
+            return false;
         }
         if (index >= 4) return false;
         if (field == SkyField::Elevation) return map_number(model.gnss.satellites_in_view.elevation_deg[index], path, out, transform);

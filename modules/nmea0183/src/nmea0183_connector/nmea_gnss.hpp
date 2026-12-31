@@ -17,10 +17,14 @@ bool gnss_mode_has_fix(NmeaSpan mode) {
 }
 
 template<typename Fix>
-void update_gnss_hae_altitude(Fix& fix, uint64_t now_us) {
-    if (fix.fix_alt_msl_m.last_update_us != now_us || fix.geoidal_separation_m.last_update_us != now_us) return;
-    if (!fix.fix_alt_msl_m.valid || !fix.geoidal_separation_m.valid) return;
-    fix.fix_alt_hae_m.set(static_cast<Real>(fix.fix_alt_msl_m.value + fix.geoidal_separation_m.value), now_us);
+void apply_altitude(Fix& fix, NmeaSpan altitude, NmeaSpan separation, uint64_t now_us) {
+    float msl, geoid;
+    const bool has_msl = parse_real(altitude, msl);
+    const bool has_geoid = parse_real(separation, geoid);
+    if (has_msl) fix.fix_alt_msl_m.set(static_cast<Real>(msl), now_us);
+    if (has_geoid) fix.geoidal_separation_m.set(static_cast<Real>(geoid), now_us);
+    if (has_msl && has_geoid)
+        fix.fix_alt_hae_m.set(static_cast<Real>(msl) + static_cast<Real>(geoid), now_us);
 }
 
 template<typename Model>
@@ -167,9 +171,7 @@ bool apply_gga(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship
     float value = 0; int32_t integer_value = 0;
     if (parse_int32(sentence.field(6), integer_value)) model.gnss.fix.satellites_used.set(integer_value, now_us);
     if (parse_real(sentence.field(7), value)) model.gnss.fix.hdop.set(static_cast<Real>(value), now_us);
-    if (parse_real(sentence.field(8), value)) model.gnss.fix.fix_alt_msl_m.set(static_cast<Real>(value), now_us);
-    if (sentence.field_count >= 11 && parse_real(sentence.field(10), value)) model.gnss.fix.geoidal_separation_m.set(static_cast<Real>(value), now_us);
-    update_gnss_hae_altitude(model.gnss.fix, now_us);
+    apply_altitude(model.gnss.fix, sentence.field(8), sentence.field(10), now_us);
     if (sentence.field_count >= 13 && parse_real(sentence.field(12), value)) model.gnss.fix.dgps_age_s.set(static_cast<Real>(value), now_us);
     if (sentence.field_count >= 14 && parse_int32(sentence.field(13), integer_value)) model.gnss.fix.dgps_station_id.set(integer_value, now_us);
     set_source(model.gnss.fix.source, source); model.gnss.fix.last_update_us = now_us;
@@ -213,9 +215,7 @@ bool apply_gns(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship
     model.gnss.fix.fix_valid.set(has_fix, now_us);
     if (parse_int32(sentence.field(6), integer_value)) model.gnss.fix.satellites_used.set(integer_value, now_us);
     if (parse_real(sentence.field(7), value)) model.gnss.fix.hdop.set(static_cast<Real>(value), now_us);
-    if (parse_real(sentence.field(8), value)) model.gnss.fix.fix_alt_msl_m.set(static_cast<Real>(value), now_us);
-    if (parse_real(sentence.field(9), value)) model.gnss.fix.geoidal_separation_m.set(static_cast<Real>(value), now_us);
-    update_gnss_hae_altitude(model.gnss.fix, now_us);
+    apply_altitude(model.gnss.fix, sentence.field(8), sentence.field(9), now_us);
     if (parse_real(sentence.field(10), value)) model.gnss.fix.dgps_age_s.set(static_cast<Real>(value), now_us);
     if (parse_int32(sentence.field(11), integer_value)) model.gnss.fix.dgps_station_id.set(integer_value, now_us);
     if (sentence.field_count >= 13) model.gnss.fix.navigational_status = sentence.field(12)[0];
@@ -291,7 +291,10 @@ bool apply_gsv(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship
         last_error_ = "bad GSV sequence";
         return false;
     }
-    parse_int32(sentence.field(2), satellites_in_view);
+    if (!parse_int32(sentence.field(2), satellites_in_view) || satellites_in_view < 0) {
+        last_error_ = "bad GSV";
+        return false;
+    }
 
     auto& rec = model.gnss.satellites_in_view;
     copy_gnss_talker_id(rec.talker_id, sizeof(rec.talker_id), sentence);
@@ -303,7 +306,9 @@ bool apply_gsv(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship
     uint8_t parsed_observations = 0;
     for (uint8_t index = 0; index < 4; ++index) {
         const uint8_t base = static_cast<uint8_t>(3 + index * 4);
-        if (base >= sentence.field_count) break;
+        rec.satellite_prn[index].valid = rec.elevation_deg[index].valid = false;
+        rec.azimuth_true_deg[index].valid = rec.snr_db[index].valid = false;
+        if (base >= sentence.field_count) continue;
         int32_t integer_value = 0;
         if (parse_int32(sentence.field(base), integer_value)) rec.satellite_prn[index].set(integer_value, now_us);
         if (base + 1 < sentence.field_count && parse_real(sentence.field(base + 1), value)) rec.elevation_deg[index].set(static_cast<Real>(value), now_us);
@@ -319,8 +324,11 @@ bool apply_gsv(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship
     if (used_fields + 1 < sentence.field_count && parse_int32(sentence.field(static_cast<uint8_t>(used_fields + 1)), system_id)) rec.system_id.set(system_id, now_us);
 
     auto& sky = model.gnss.sky_view;
-    if (message_number == 1 || std::strncmp(sky.talker_id, rec.talker_id, sizeof(sky.talker_id)) != 0) {
+    if (message_number == 1 || sky.complete || sky_input_ != input_id_ || sky_peer_ != peer_ ||
+        std::strncmp(sky.talker_id, rec.talker_id, sizeof(sky.talker_id)) != 0) {
         sky.clear_observations();
+        sky_input_ = input_id_;
+        sky_peer_ = peer_;
         nmea_copy_cstr(sky.talker_id, sizeof(sky.talker_id), rec.talker_id);
     }
     sky.satellites_in_view.set(satellites_in_view, now_us);
@@ -331,6 +339,7 @@ bool apply_gsv(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship
         const size_t target_index = fragment_start + index;
         if (target_index >= sky.capacity()) break;
         auto& observation = sky.observations[target_index];
+        observation = {};
         if (rec.satellite_prn[index].valid) {
             observation.satellite_id = static_cast<int16_t>(rec.satellite_prn[index].value);
             observation.satellite_id_valid = true;
@@ -444,13 +453,34 @@ bool apply_rmc(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship
 
 template<typename Model>
 bool apply_vtg(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship_data_model::SensorSource source) {
-    if (sentence.field_count < 7) { last_error_ = "short VTG"; return false; }
-    float v = 0.0f;
-    copy_gnss_talker_id(model.gnss.fix.talker_id, sizeof(model.gnss.fix.talker_id), sentence);
-    if (parse_real(sentence.field(0), v)) model.gnss.fix.track_deg.set(static_cast<Real>(wrap_360_deg(v)), now_us);
-    if (parse_knots(sentence.field(4), sentence.field(5), v) || parse_knots(sentence.field(6), sentence.field(7), v)) model.gnss.fix.speed_kn.set(static_cast<Real>(v), now_us);
-    if (sentence.field_count > 8) model.gnss.fix.mode_indicator = sentence.field(8)[0];
-    set_source(model.gnss.fix.source, source); model.gnss.fix.last_update_us = now_us;
+    const auto mode = sentence.field(8);
+    const bool lost = mode[0] == 'N';
+    // Validate every supplied pair before acting even on a loss report.
+    auto pair = [&](uint8_t index, char unit, float& value) {
+        const auto field = sentence.field(index);
+        const auto label = sentence.field(index + 1);
+        if (field.empty() && label.empty()) return true;
+        if (label.length != 1 || label[0] != unit) return false;
+        return field.empty() || (decimal(field) && parse_real(field, value));
+    };
+    float track = 0, magnetic = 0, knots = 0, kmh = 0;
+    if (sentence.field_count < 8 || sentence.field_count > 9 ||
+        (!mode.empty() && (mode.length != 1 || !strchr("ADEFMNPRS", mode[0]))) ||
+        (lost && !sentence.valid_checksum) ||
+        !pair(0, 'T', track) || track > 360 || !pair(2, 'M', magnetic) || magnetic > 360 ||
+        !pair(4, 'N', knots) || !pair(6, 'K', kmh)) {
+        last_error_ = "bad VTG";
+        return false;
+    }
+    if (lost) return true; // The adapter invalidates only this receiver.
+    auto& fix = model.gnss.fix;
+    copy_gnss_talker_id(fix.talker_id, sizeof(fix.talker_id), sentence);
+    if (!sentence.field(0).empty()) fix.track_deg.set(static_cast<Real>(wrap_360_deg(track)), now_us);
+    if (!sentence.field(4).empty()) fix.speed_kn.set(static_cast<Real>(knots), now_us);
+    else if (!sentence.field(6).empty()) fix.speed_kn.set(static_cast<Real>(kmh * 0.539956803f), now_us);
+    fix.mode_indicator = mode[0];
+    set_source(fix.source, source);
+    fix.last_update_us = now_us;
     return true;
 }
 

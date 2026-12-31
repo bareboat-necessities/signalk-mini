@@ -33,6 +33,7 @@ struct Measurement {
     bool valid = false;
     bool independent = false; // explicit motion override or standalone VTG
     uint64_t peer = 0;
+    bool active_rmc = false; // Position confirmed by an active RMC at this epoch
 
     ReceiverId receiver() const { return {source, peer}; }
 
@@ -56,7 +57,7 @@ struct NavigationSnapshot {
         const auto& a = (*this)[q];
         const auto& b = previous[q];
         return a.revision != b.revision || a.valid != b.valid || a.independent != b.independent ||
-               a.receiver() != b.receiver() || a.utc_us != b.utc_us;
+               a.receiver() != b.receiver() || a.utc_us != b.utc_us || a.active_rmc != b.active_rmc;
     }
 };
 
@@ -96,6 +97,13 @@ public:
     // Only a configured override can supply motion alongside another fix.
     void set_independent_motion(ReceiverId id, bool enabled = true) {
         if (auto* s = get(id)) s->independent_motion = enabled;
+    }
+    bool independent_motion(ReceiverId id) const {
+        const auto* s = find(id);
+        return s && s->independent_motion;
+    }
+    void confirm_rmc(ReceiverId id) {
+        if (auto* s = get(id)) s->data[index_of(Quantity::Position)].active_rmc = true;
     }
     bool admit(ReceiverId id) { return get(id) != nullptr; }
     void release(ReceiverId id, uint64_t now) {
@@ -139,7 +147,7 @@ public:
             s->data[index_of(q)].valid = false;
             s->status.last_input_us = now;
             if (q == Quantity::Position) {
-                clear_fix_fields(*s);
+                clear_fix_fields(*s, now);
             }
             emit(NavigationEventKind::Loss, id, now, q);
         }
@@ -273,10 +281,14 @@ private:
                q == Quantity::FixQuality || q == Quantity::FixType || q == Quantity::Hdop ||
                q == Quantity::SatellitesUsed;
     }
-    static void clear_fix_fields(Receiver& s) {
+    void clear_fix_fields(Receiver& s, uint64_t now, bool reacquiring = false) {
         for (size_t i = 0; i < quantity_count; ++i) {
             const auto q = static_cast<Quantity>(i);
-            if (fix_field(q) && !(motion(q) && s.data[i].independent)) s.data[i].valid = false;
+            if (!fix_field(q)) continue;
+            auto& v = s.data[i];
+            if (motion(q) && (s.independent_motion ||
+                (reacquiring && v.independent && v.age_us(now) <= lifetime_[i]))) continue;
+            v.valid = false;
         }
     }
     const Receiver* find(ReceiverId id) const {
@@ -300,7 +312,16 @@ private:
         const auto i = index_of(q);
         auto& v = s->data[i];
         if (!v.valid || v.age_us(now) > lifetime_[i]) s->since[i] = now;
-        if (q == Quantity::Position && v.valid && v.age_us(now) > lifetime_[i]) clear_fix_fields(*s);
+        if (q == Quantity::Position) {
+            if (v.valid && v.age_us(now) > lifetime_[i]) clear_fix_fields(*s, now, true);
+            // Standalone VTG now belongs to the acquired fix. Keep its receipt.
+            s->data[index_of(Quantity::SpeedOverGroundKn)].independent = false;
+            s->data[index_of(Quantity::CourseTrueDeg)].independent = false;
+        } else if (standalone && motion(q)) {
+            const auto pos = index_of(Quantity::Position);
+            const auto& fix = s->data[pos];
+            standalone = !fix.valid || fix.age_us(now) > lifetime_[pos];
+        }
         v = {value, lon, now, utc, ++revision_, id.source, true, standalone, id.peer};
         s->status.last_input_us = now;
     }

@@ -72,7 +72,11 @@ peer-specific priority. Priorities for a released peer end with its session.
   dependent data immediately at the next snapshot. UTC completion and
   unrelated reports do not reset position age. Heading always comes from a
   heading instrument.
-* Standalone VTG can supply motion without a fix. To deliberately allow
+* Standalone VTG can supply motion without a fix. Once a receiver has a
+  fresh position, its VTG readings follow that fix and expire with it.
+  A checksum-valid VTG with mode `N` withdraws that receiver's speed and
+  course immediately and leaves its position alone. A valid legacy VTG
+  without a mode can restore motion. To deliberately allow
   another receiver's motion alongside a fix, use
   `selection.set_independent_motion({12, peer})` and configure its priority.
   Check `Measurement::independent` and the actual receiver. Speed through

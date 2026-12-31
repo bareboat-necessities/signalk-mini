@@ -64,6 +64,14 @@ re-stamps historical data without supplying measurement time can obscure
 its age. Synchronize both clocks. Use `initial` and `delta` directly with
 explicit monotonic and UTC clocks for offline replay.
 
+For the own vessel, REST and deltas share one last accepted UTC timestamp
+per source and quantity, bounded by the configured source limit. Older
+values and nulls are rejected before they can change receipt age or emit
+events. A null or reconnect keeps that timestamp. Equal timestamps on
+scalar fields follow arrival order. Untimed values and nulls also follow
+arrival order and leave the last UTC timestamp in place. Repeated position
+epochs still follow the [fix selection rules](navigation.md).
+
 Reserve a disjoint ID range per endpoint, here 200 through 223. IDs remain
 assigned to the reported `$source` for the lifetime of the decoder. Without
 it, the identity uses the label and optional `source.src` device identifier.
