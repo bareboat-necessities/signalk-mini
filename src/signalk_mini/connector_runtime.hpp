@@ -30,6 +30,38 @@
 
 namespace signalk_mini {
 
+// UDP has no disconnect callback. Retire idle sessions before dispatching a
+// new datagram, including when a sender comes back on the same port.
+class UdpSenders {
+public:
+    void reserve() { senders_.reserve(FixHistory::Capacity); }
+    template<typename Retire>
+    bool touch(ReceiverId id, uint64_t now, uint64_t idle_us, Retire retire) {
+        bool found = false;
+        for (size_t i = 0; i < senders_.size();) {
+            auto& sender = senders_[i];
+            if (now >= sender.last && now - sender.last > idle_us) {
+                retire(sender.id);
+                sender = senders_.back();
+                senders_.pop_back();
+                continue;
+            }
+            if (sender.id == id) {
+                sender.last = now;
+                found = true;
+            }
+            ++i;
+        }
+        if (found) return true;
+        if (senders_.size() == FixHistory::Capacity) return false;
+        senders_.push_back({id, now});
+        return true;
+    }
+private:
+    struct Sender { ReceiverId id; uint64_t last; };
+    std::vector<Sender> senders_;
+};
+
 struct IConnectorModelListener {
     virtual ~IConnectorModelListener() = default;
     // Called after connector input changed the typed model.
@@ -417,6 +449,7 @@ private:
     bool start_udp_listener(ConnectorRuntimeSlot& slot) {
         if (!slot.udp_listener.open(slot.config.transport.udp)) return false;
         if (!slot.connection_flags.allow_rx) return true;
+        udp_senders_.reserve();
         const size_t connector_index = slot.index;
         slot.udp_event = loop_.on_bytes_ready(slot.udp_listener, [this, connector_index]() {
             handle_connector_udp_datagrams(connector_index);
@@ -469,6 +502,17 @@ private:
             const int n = slot.udp_listener.read(buf, sizeof(buf) - 1);
             if (n <= 0) break;
             const ReceiverId receiver{static_cast<SourceId>(FirstConnectorSourceId + index), slot.udp_listener.sender()};
+            const auto now = loop_.clock().micros();
+            const uint64_t publishing = uint64_t(config_.publisher.current_value_timeout_ms) * 1000;
+            const uint64_t selection = store_.navigation() ? store_.navigation()->longest_freshness() : 5000000;
+            if (!udp_senders_.touch(receiver, now, publishing > selection ? publishing : selection, [&](ReceiverId old) {
+                    auto& retired = connector_slot(old.source - FirstConnectorSourceId);
+                    if (retired.ubx_input) retired.ubx_input->disconnect(old);
+                    nmea_.disconnect(old.source, old.peer, now);
+                })) {
+                store_.source_overflow();
+                continue;
+            }
             if (slot.config.protocol.kind == ConnectorProtocol::SeaTalk1) {
                 if (slot.seatalk_input.feed_datagram(buf, static_cast<size_t>(n), receiver, loop_.clock().micros(), source)) listener_.on_connector_model_changed();
                 continue;
@@ -530,6 +574,7 @@ private:
     ModelStore<Real>& store_;
     Nmea0183Input<Real>& nmea_;
     IConnectorModelListener& listener_;
+    UdpSenders udp_senders_;
     std::vector<std::unique_ptr<ConnectorRuntimeSlot>> connector_slots_;
 };
 

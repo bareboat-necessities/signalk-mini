@@ -105,6 +105,9 @@ int main() {
         r.nav.set_priority(10,100);
         require(r.f.send(a,10));
         require(r.read()[Q::Position].valid);
+        const auto previous = r.read();
+        r.nav.set_independent_motion(10);
+        require(r.read().changed(Q::SpeedOverGroundKn, previous));
         r.f.input.disconnect(10);
         require(!r.read()[Q::Position].valid);
         require(r.f.send("GPGGA,123520,4800.000,N,01131.000,E,1,08,0.9,30,M,0,M,,",10));

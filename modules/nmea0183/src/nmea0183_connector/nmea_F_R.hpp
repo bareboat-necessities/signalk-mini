@@ -194,6 +194,17 @@ bool apply_mtw(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship
     return true;
 }
 
+static bool decimal(NmeaSpan text, bool allow_sign = false) {
+    bool dot = false, digit = false;
+    const size_t start = allow_sign && !text.empty() && (text[0] == '-' || text[0] == '+') ? 1 : 0;
+    for (size_t i = start; i < text.length; ++i) {
+        if (text[i] == '.' && !dot) dot = true;
+        else if (text[i] >= '0' && text[i] <= '9') digit = true;
+        else return false;
+    }
+    return digit && text.length < 32;
+}
+
 template<typename Model>
 bool apply_mwd(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship_data_model::SensorSource source) {
     float direction = 0, magnetic = 0, speed = 0;
@@ -201,8 +212,10 @@ bool apply_mwd(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship
     const bool has_mag = !sentence.field(2).empty();
     const bool has_speed = !sentence.field(4).empty();
     if ((!has_true && !has_mag) ||
-        (has_true && (sentence.field(1)[0] != 'T' || !parse_real(sentence.field(0), direction))) ||
-        (has_mag && (sentence.field(3)[0] != 'M' || !parse_real(sentence.field(2), magnetic))) ||
+        (has_true && (sentence.field(1)[0] != 'T' || !decimal(sentence.field(0)) ||
+                      !parse_real(sentence.field(0), direction) || direction > 360)) ||
+        (has_mag && (sentence.field(3)[0] != 'M' || !decimal(sentence.field(2)) ||
+                     !parse_real(sentence.field(2), magnetic) || magnetic > 360)) ||
         (has_speed && !parse_knots(sentence.field(4), sentence.field(5), speed))) {
         last_error_ = "bad MWD";
         return false;
@@ -218,15 +231,6 @@ bool apply_mwd(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship
 
 template<typename Model>
 bool apply_mwv(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship_data_model::SensorSource source) {
-    const auto decimal = [](NmeaSpan text) {
-        bool dot = false, digit = false;
-        for (size_t i = 0; i < text.length; ++i) {
-            if (text[i] == '.' && !dot) dot = true;
-            else if (text[i] >= '0' && text[i] <= '9') digit = true;
-            else return false;
-        }
-        return digit && text.length < 32;
-    };
     float angle_deg = 0, speed_kn = 0;
     const auto status = sentence.field(4);
     if (sentence.field_count != 5 || status.length != 1 ||
@@ -602,7 +606,7 @@ template<typename Model>
 bool apply_rot(const NmeaSentence& sentence, Model& model, uint64_t now_us) {
     float v = 0.0f;
     if (sentence.field_count != 2 || sentence.field(1).length != 1 ||
-        !parse_real(sentence.field(0), v)) { last_error_ = "bad ROT"; return false; }
+        !decimal(sentence.field(0), true) || !parse_real(sentence.field(0), v)) { last_error_ = "bad ROT"; return false; }
     if (sentence.field(1)[0] == 'V' && sentence.valid_checksum) return true;
     if (sentence.field(1)[0] != 'A') return false;
     model.ins.imu.heading_rate_lowpass_deg_s.set(static_cast<Real>(v / 60.0f), now_us);

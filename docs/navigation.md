@@ -102,8 +102,20 @@ peer-specific priority. Priorities for a released peer end with its session.
 The fixed fix-history table holds 256 logical receivers on desktop and eight
 on Arduino. A full table rejects a new identity and increments the overflow
 counter instead of reassigning an active receiver. The smaller optional
-selection limit includes configured IDs. UDP has no close event. Release
-retired senders explicitly with `store.disconnect({id, peer}, now_us)`.
+selection limit includes configured IDs.
+
+UDP has no close event. Before dispatching a datagram, the runtime releases
+senders idle longer than the longest configured navigation lifetime (five
+seconds by default) or the publisher's current-value timeout, whichever is
+longer. A returning sender starts with empty history. Native callers feeding
+datagrams directly can use `store.disconnect({id, peer}, now_us)` to release
+a sender. UBX frames can span consecutive datagrams from one sender. Switching
+senders discards a partial frame to avoid joining bytes from different devices.
+
+The first UDP listener with reception enabled reserves one shared sender
+table with the same capacity as fix history. Each entry holds a receiver ID
+and monotonic timestamp (24 bytes on the host ABI, up to 6 KiB on desktop
+or 192 bytes with the Arduino profile).
 
 Measured sizes in bytes with GCC 14 on Debian amd64, double precision.
 The Arduino column uses the host ABI with `ARDUINO` defined. Actual board

@@ -22,10 +22,14 @@ public:
                      uint64_t now_us,
                      ship_data_model::SensorSource source = ship_data_model::SensorSource::ubx) {
         if (!bytes) return false;
+        if (source_id != stream_) {
+            receiver_.reset_stream();
+            stream_ = source_id;
+        }
         bool any = false;
         while (length) {
             const auto before = store_.model().gnss.fix;
-            const auto accuracy = store_.model().gnss.fix_accuracy;
+            const typename ModelStore<Real, QueueCapacity>::GnssReport report(store_.model());
             auto updates = ubx::UpdateKind::None;
             do {
                 updates = receiver_.accept_octets(bytes++, 1, store_.model(), now_us, source);
@@ -33,10 +37,11 @@ public:
             } while (length && updates == ubx::UpdateKind::None);
             if (updates == ubx::UpdateKind::None) continue;
             if (!store_.commit_fix(before, source_id, now_us)) {
-                store_.model().gnss.fix_accuracy = accuracy;
+                store_.model().gnss.fix_accuracy = report.accuracy;
                 continue;
             }
-            mark_changes(updates, source_id, now_us);
+            store_.mark_gnss_details(report, source_id, now_us);
+            if (ubx::has_update(updates, ubx::UpdateKind::Sky)) mark_sky(source_id, now_us);
             any = true;
         }
         return any;
@@ -47,11 +52,11 @@ public:
                        ReceiverId source_id,
                        uint64_t now_us,
                        ship_data_model::SensorSource source = ship_data_model::SensorSource::ubx) {
-        if (source_id.peer) receiver_.reset_stream();
         return feed_octets(bytes, length, source_id, now_us, source);
     }
 
     void reset_stream() { receiver_.reset_stream(); }
+    void disconnect(ReceiverId id) { if (stream_ == id) reset_stream(); }
     const ubx::Receiver<Real>& receiver() const { return receiver_; }
     ubx::Receiver<Real>& receiver() { return receiver_; }
 
@@ -68,25 +73,6 @@ private:
         if (value.valid && value.last_update_us == now_us) mark(field, source_id, now_us);
     }
 
-    void mark_fix(ReceiverId source_id, uint64_t now_us) {
-        const auto& accuracy = store_.model().gnss.fix_accuracy;
-        mark_if_updated(accuracy.horizontal_accuracy_m, ModelField::GnssFixAccuracyHorizontalM, source_id, now_us);
-        mark_if_updated(accuracy.vertical_accuracy_m, ModelField::GnssFixAccuracyVerticalM, source_id, now_us);
-        mark_if_updated(accuracy.speed_accuracy_m_s, ModelField::GnssFixAccuracySpeedMs, source_id, now_us);
-        mark_if_updated(accuracy.track_accuracy_deg, ModelField::GnssFixAccuracyTrackDeg, source_id, now_us);
-        mark_if_updated(accuracy.time_accuracy_s, ModelField::GnssFixAccuracyTimeS, source_id, now_us);
-    }
-
-    void mark_dop(ReceiverId source_id, uint64_t now_us) {
-        const auto& dop = store_.model().gnss.dop_active_satellites;
-        const auto& accuracy = store_.model().gnss.fix_accuracy;
-        mark_if_updated(dop.fix_mode, ModelField::GnssDopActiveFixMode, source_id, now_us);
-        mark_if_updated(dop.pdop, ModelField::GnssDopActivePdop, source_id, now_us);
-        mark_if_updated(dop.vdop, ModelField::GnssDopActiveVdop, source_id, now_us);
-        mark_if_updated(accuracy.pdop, ModelField::GnssFixAccuracyPdop, source_id, now_us);
-        mark_if_updated(accuracy.vdop, ModelField::GnssFixAccuracyVdop, source_id, now_us);
-    }
-
     void mark_sky(ReceiverId source_id, uint64_t now_us) {
         const auto& sky = store_.model().gnss.sky_view;
         mark_if_updated(sky.satellites_in_view, ModelField::GnssSatellitesInView, source_id, now_us);
@@ -98,13 +84,8 @@ private:
         }
     }
 
-    void mark_changes(ubx::UpdateKind updates, ReceiverId source_id, uint64_t now_us) {
-        if (ubx::has_update(updates, ubx::UpdateKind::Fix)) mark_fix(source_id, now_us);
-        if (ubx::has_update(updates, ubx::UpdateKind::Dop)) mark_dop(source_id, now_us);
-        if (ubx::has_update(updates, ubx::UpdateKind::Sky)) mark_sky(source_id, now_us);
-    }
-
     ModelStore<Real, QueueCapacity>& store_;
+    ReceiverId stream_;
     ubx::Receiver<Real> receiver_;
 };
 

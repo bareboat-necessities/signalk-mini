@@ -459,6 +459,19 @@ int main() {
     REQUIRE(std::strcmp(part_b.call_sign, "CALL999") == 0);
     REQUIRE(std::strcmp(part_b.vessel_name, "CLASSB ONE") == 0);
 
+    auto& table24 = type24_app.store().model().ais.targets;
+    const auto slot24 = table24.find(444000111);
+    REQUIRE(slot24 >= 0);
+    auto& target24 = table24.targets[slot24];
+    using AisField = ship_data_model::AisField;
+    target24.remote_mask |= (1u << unsigned(AisField::CallSign)) | (1u << unsigned(AisField::ShipType));
+    std::strcpy(target24.call_sign, "NEW456");
+    target24.ship_type.set(80, type24_us);
+    feed_ais(type24_app, single_vdm_body(make_type24_part_a(444000111u, "NEW NAME")), type24_us);
+    REQUIRE(std::strcmp(target24.vessel_name, "NEW NAME") == 0);
+    REQUIRE(target24.remote(AisField::CallSign) && std::strcmp(target24.call_sign, "NEW456") == 0);
+    REQUIRE(target24.remote(AisField::ShipType) && target24.ship_type.value == 80);
+
     feed_ais(type24_app, single_vdm_body(make_type24_part_b(555000222u, 37, "VEN5678", "CALL222")), type24_us);
     const auto& changed = type24_app.store().model().ais.class_b_static;
     REQUIRE(changed.merge_mmsi.value == 555000222);

@@ -300,6 +300,8 @@ private:
             auto& wind = store_.model().wind;
             if (relative_true) {
                 store_.instrument(ModelField::WindTrueAngleDeg, Quantity::TrueWindAngleDeg, wind.true_angle_deg, source_id, now_us, lost);
+                if (lost && store_.receiver_for(ModelField::WindTrueSpeedMs) == source_id)
+                    wind.truewind.speed_m_s.valid = false;
                 store_.instrument(ModelField::WindTrueSpeedKn, Quantity::TrueWindKn, wind.truewind.speed_kn, source_id, now_us, lost);
             } else {
                 store_.instrument(ModelField::WindApparentDirectionDeg, Quantity::ApparentWindDeg, wind.apparent.direction_deg, source_id, now_us, lost);

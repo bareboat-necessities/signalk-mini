@@ -203,6 +203,17 @@ public:
         }
     }
 
+    template<typename Callback>
+    void for_each_peer(SourceId source, Callback callback) const {
+        for (size_t i = 0; i < Capacity; ++i) {
+            const auto& entry = entries_[i];
+            if (entry.source_id != source || !entry.peer) continue;
+            size_t j = 0;
+            while (j < i && (entries_[j].source_id != source || entries_[j].peer != entry.peer)) ++j;
+            if (j == i) callback(entry.peer);
+        }
+    }
+
     uint64_t evicted_count() const { return evicted_count_; }
 
 private:
@@ -232,6 +243,7 @@ public:
     bool remote(SourceId id) const { return (remote_[id / 8] & (1u << (id % 8))) != 0; }
     void set_navigation(NavigationState<Real>* state) { navigation_ = state; }
     NavigationState<Real>* navigation() { return navigation_; }
+    void source_overflow() { history_.source_overflow(); }
     NavigationSnapshot snapshot(uint64_t now_us) {
         auto frame = navigation_ ? navigation_->snapshot(now_us, dropped_change_count()) : NavigationSnapshot{};
         frame.source_overflows += history_.overflows();
@@ -257,12 +269,13 @@ public:
     void disconnect(ReceiverId id, uint64_t now) {
         history_.disconnect(id);
         changes_.disconnect(id);
+        source_values_.remove(id);
         for (size_t i = 1; i < FieldCount; ++i) {
             const auto field = static_cast<ModelField>(i);
-            if (field != ModelField::AisTargetsObject && has_value(field) && receiver_for(field) == id)
-                disconnected_[i / 8] |= 1u << (i % 8);
+            if (field == ModelField::AisTargetsObject || !has_value(field) || receiver_for(field) != id) continue;
+            disconnected_[i / 8] |= 1u << (i % 8);
+            restore_instrument(field);
         }
-        source_values_.remove(id);
         if (navigation_) navigation_->release(id, now);
     }
     bool disconnected(ModelField field) const {
@@ -292,7 +305,57 @@ public:
     using SourceValues = SourceValueTable<DefaultSourceValueCapacity>;
     SourceValues& source_values() { return source_values_; }
     const SourceValues& source_values() const { return source_values_; }
+    // Enumerate peer keys in both current fields and the bounded per-path
+    // cache, without allocating another registry for the REST writer.
+    template<typename Callback>
+    void for_each_peer(SourceId source, Callback callback) const {
+        auto current = [&](size_t i) {
+            return latest_source_id_[i] == source && latest_peer_[i] && !disconnected(static_cast<ModelField>(i));
+        };
+        for (size_t i = 1; i < FieldCount; ++i) {
+            if (!current(i)) continue;
+            size_t j = 1;
+            while (j < i && !(current(j) && latest_peer_[j] == latest_peer_[i])) ++j;
+            if (j == i) callback(latest_peer_[i]);
+        }
+        source_values_.for_each_peer(source, [&](uint64_t peer) {
+            for (size_t i = 1; i < FieldCount; ++i) if (current(i) && latest_peer_[i] == peer) return;
+            callback(peer);
+        });
+    }
+
     void set_mark_observer(IModelMarkObserver* observer) { mark_observer_ = observer; }
+
+    // A batch can contain multiple devices reporting at the same monotonic
+    // time. Only revisions changed by this report belong to its receiver.
+    struct GnssReport {
+        ship_data_model::GnssFixAccuracyData<Real> accuracy;
+        uint8_t mode, pdop, vdop, hdop;
+        explicit GnssReport(const Model& model)
+            : accuracy(model.gnss.fix_accuracy),
+              mode(model.gnss.dop_active_satellites.fix_mode.revision),
+              pdop(model.gnss.dop_active_satellites.pdop.revision),
+              vdop(model.gnss.dop_active_satellites.vdop.revision),
+              hdop(model.gnss.dop_active_satellites.hdop.revision) {}
+    };
+
+    void mark_gnss_details(const GnssReport& before, ReceiverId id, uint64_t now) {
+        const auto& a = model_.gnss.fix_accuracy;
+        const auto& d = model_.gnss.dop_active_satellites;
+        auto changed = [&](const auto& stamp, uint8_t revision, ModelField field) {
+            if (stamp.valid && stamp.revision != revision) mark_changed(field, id, now);
+        };
+        changed(a.horizontal_accuracy_m, before.accuracy.horizontal_accuracy_m.revision, ModelField::GnssFixAccuracyHorizontalM);
+        changed(a.vertical_accuracy_m, before.accuracy.vertical_accuracy_m.revision, ModelField::GnssFixAccuracyVerticalM);
+        changed(a.speed_accuracy_m_s, before.accuracy.speed_accuracy_m_s.revision, ModelField::GnssFixAccuracySpeedMs);
+        changed(a.track_accuracy_deg, before.accuracy.track_accuracy_deg.revision, ModelField::GnssFixAccuracyTrackDeg);
+        changed(a.time_accuracy_s, before.accuracy.time_accuracy_s.revision, ModelField::GnssFixAccuracyTimeS);
+        changed(a.pdop, before.accuracy.pdop.revision, ModelField::GnssFixAccuracyPdop);
+        changed(a.vdop, before.accuracy.vdop.revision, ModelField::GnssFixAccuracyVdop);
+        changed(d.fix_mode, before.mode, ModelField::GnssDopActiveFixMode);
+        changed(d.pdop, before.pdop, ModelField::GnssDopActivePdop);
+        changed(d.vdop, before.vdop, ModelField::GnssDopActiveVdop);
+    }
 
     using Fix = ship_data_model::GnssData<Real>;
     bool commit_fix(const Fix& before, ReceiverId id, uint64_t now, bool standalone = false) {
@@ -373,19 +436,31 @@ public:
         }
         if (navigation_) navigation_->invalidate(id, q, now);
         source_values_.remove(id, path);
-        if (receiver_for(field) == id) {
-            stamp.valid = false;
-            source_values_.for_each_for(path, [&](const SourceValueEntry& entry) {
-                if (!stamp.valid || entry.last_update_us > stamp.last_update_us) {
-                    stamp.set(static_cast<Real>(entry.a / scale), entry.last_update_us);
-                    record_current(field, {entry.source_id, entry.peer});
-                }
-            });
-        }
+        if (receiver_for(field) == id) restore_instrument(field);
         ++marked_change_count_;
         ModelChange change{field, id.source, model_change_timestamp_ms(now), ++sequence_};
         change.unavailable = true;
         changes_.push(change, UINT16_MAX, id.peer);
+    }
+    void restore_instrument(ModelField field) {
+        ship_data_model::Stamped<Real>* stamp = nullptr;
+        switch (field) {
+        case ModelField::WindApparentDirectionDeg: stamp = &model_.wind.apparent.direction_deg; break;
+        case ModelField::WindApparentSpeedKn: stamp = &model_.wind.apparent.speed_kn; break;
+        case ModelField::WindTrueAngleDeg: stamp = &model_.wind.true_angle_deg; break;
+        case ModelField::WindTrueSpeedKn: stamp = &model_.wind.truewind.speed_kn; break;
+        case ModelField::ImuRateOfTurnDegS: stamp = &model_.ins.imu.heading_rate_lowpass_deg_s; break;
+        default: return;
+        }
+        stamp->valid = false;
+        const double scale = field == ModelField::WindApparentSpeedKn || field == ModelField::WindTrueSpeedKn
+                           ? knots_to_mps(1.0) : deg_to_rad(1.0);
+        source_values_.for_each_for(instrument_path(field), [&](const SourceValueEntry& entry) {
+            if (!stamp->valid || entry.last_update_us > stamp->last_update_us) {
+                stamp->set(static_cast<Real>(entry.a / scale), entry.last_update_us);
+                record_current(field, {entry.source_id, entry.peer});
+            }
+        });
     }
     static const char* instrument_path(ModelField field) {
         using namespace signalk_path;

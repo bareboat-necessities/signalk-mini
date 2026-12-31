@@ -42,6 +42,19 @@ int main() {
     REQUIRE(fix.fix_lat_deg.last_update_us == previous_lat_update_us);
 
     const auto dop = ubx_test::nav_dop();
+    {
+        signalk_mini::ModelStore<float> peers;
+        signalk_mini::UbxInput<float> udp(peers);
+        REQUIRE(udp.feed_datagram(dop.data(), dop.size(), {10,1}, 3000));
+        REQUIRE(!udp.feed_datagram(pvt.data(), 9, {10,2}, 3000));
+        REQUIRE(udp.feed_datagram(pvt.data()+9, pvt.size()-9, {10,2}, 3000));
+        using F = signalk_mini::ModelField;
+        REQUIRE(peers.receiver_for(F::GnssFixLatDeg).peer == 2);
+        REQUIRE(peers.receiver_for(F::GnssDopActiveVdop).peer == 1);
+        REQUIRE(peers.receiver_for(F::GnssFixAccuracyVdop).peer == 1);
+        REQUIRE(!udp.feed_datagram(pvt.data(), 9, {10,1}, 3001));
+        REQUIRE(!udp.feed_datagram(pvt.data()+9, pvt.size()-9, {10,2}, 3001));
+    }
     REQUIRE(input.feed_octets(dop.data(), dop.size(), 10, 3000));
     NEAR(store.model().gnss.dop_active_satellites.gdop.value, 2.5f, 0.001f);
     NEAR(store.model().gnss.dop_active_satellites.hdop.value, 0.95f, 0.001f);

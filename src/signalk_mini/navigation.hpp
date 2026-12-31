@@ -52,7 +52,8 @@ struct NavigationSnapshot {
     bool changed(Quantity q, const NavigationSnapshot& previous) const {
         const auto& a = (*this)[q];
         const auto& b = previous[q];
-        return a.revision != b.revision || a.valid != b.valid || a.receiver() != b.receiver() || a.utc_us != b.utc_us;
+        return a.revision != b.revision || a.valid != b.valid || a.independent != b.independent ||
+               a.receiver() != b.receiver() || a.utc_us != b.utc_us;
     }
 };
 
@@ -77,6 +78,11 @@ public:
 #endif
     NavigationState() { lifetime_.fill(5000000); }
     void set_freshness(Quantity q, uint64_t us) { lifetime_[index_of(q)] = us; }
+    uint64_t longest_freshness() const {
+        uint64_t longest = 0;
+        for (auto lifetime : lifetime_) if (lifetime > longest) longest = lifetime;
+        return longest;
+    }
     void set_recovery(uint64_t us) { recovery_ = us; }
     void set_priority(ReceiverId id, int priority) {
         if (auto* s = get(id)) s->priority = priority;

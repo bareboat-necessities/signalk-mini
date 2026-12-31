@@ -9,6 +9,11 @@ namespace signalk_mini {
 // nearest day, but only while that receiver's own date is still unambiguous.
 class FixHistory {
 public:
+#ifdef ARDUINO
+    static constexpr size_t Capacity = 8;
+#else
+    static constexpr size_t Capacity = 256;
+#endif
     template<typename Fix>
     bool accept(Fix& fix, const Fix& before, ReceiverId id, uint64_t now, bool& resolves_position) {
         resolves_position = false;
@@ -69,6 +74,7 @@ public:
     void disconnect(ReceiverId id) {
         for (auto& h : epochs_) if (h.used && h.id == id) h = {};
     }
+    void source_overflow() { ++overflows_; }
     uint64_t overflows() const { return overflows_; }
 
 private:
@@ -81,11 +87,7 @@ private:
         bool used = false;
         bool position_seen = false, undated_position = false, lost = false;
     };
-#ifdef ARDUINO
-    Epoch epochs_[8]{};
-#else
-    Epoch epochs_[256]{};
-#endif
+    Epoch epochs_[Capacity]{};
     uint64_t overflows_ = 0;
     Epoch* receiver(ReceiverId id) {
         Epoch* free = nullptr;

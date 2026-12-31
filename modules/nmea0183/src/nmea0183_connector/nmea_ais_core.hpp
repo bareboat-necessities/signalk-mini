@@ -577,16 +577,16 @@ bool ais_parse_class_b_static(const char* payload,
     if (target) {
         target->last_message_type.set(header.message_type, now_us);
         target->repeat_indicator.set(header.repeat_indicator, now_us);
-        if (out.ship_type.valid) {
+        if (part == AIS_STATIC_DATA_PART_B && out.ship_type.valid) {
             target->local(ship_data_model::AisField::ShipType);
             target->ship_type.set(out.ship_type.value, now_us);
         }
-        if (out.vessel_name[0]) {
+        if (part == AIS_STATIC_DATA_PART_A && out.vessel_name[0]) {
             target->name_input_id = input_id_;
             target->local(ship_data_model::AisField::Name);
             nmea_copy_cstr(target->vessel_name, sizeof(target->vessel_name), out.vessel_name);
         }
-        if (out.call_sign[0]) {
+        if (part == AIS_STATIC_DATA_PART_B && out.call_sign[0]) {
             target->local(ship_data_model::AisField::CallSign);
             nmea_copy_cstr(target->call_sign, sizeof(target->call_sign), out.call_sign);
         }

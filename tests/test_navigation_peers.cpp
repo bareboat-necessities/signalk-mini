@@ -91,7 +91,26 @@ static void replay(bool tcp, bool reverse) {
     close(peers[first]);
 }
 
+static void retire_udp_senders() {
+    UdpSenders senders;
+    ModelStore<float> store;
+    NavigationState<float> nav;
+    store.set_navigation(&nav);
+    Nmea0183Input<float> nmea(store);
+    uint64_t now = 1;
+    auto retire = [&](ReceiverId id) { nmea.disconnect(id.source, id.peer, now); };
+    const char* line = "$GPRMC,123519,A,4800.000,N,01131.000,E,8.5,084.4,311226,003.1,W";
+    for (size_t i = 1; i <= FixHistory::Capacity + 1; ++i) {
+        REQUIRE(senders.touch({10,i}, now, nav.longest_freshness(), retire));
+        REQUIRE(nmea.feed_line(line, 10, now, false, ship_data_model::SensorSource::tcp, i));
+        REQUIRE(store.snapshot(now)[Q::Position].peer == i);
+        now += nav.longest_freshness() + 1;
+    }
+    REQUIRE(store.snapshot(now).source_overflows == 0);
+}
+
 int main() {
+    retire_udp_senders();
     for (bool tcp : {false,true})
         for (bool reverse : {false,true}) replay(tcp, reverse);
 }

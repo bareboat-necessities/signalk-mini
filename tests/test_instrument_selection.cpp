@@ -19,9 +19,10 @@ void instruments() {
     Nmea0183Input<Real> nmea(db);
     GpsdInput<Real> gps(db);
     const char* reports =
-        R"({"class":"TPV","device":"a","time":"2026-12-31T00:00:00Z","mode":3,"lat":48,"lon":4,"climb":-2,"speed":5,"eph":2})" "\n"
+        R"({"class":"TPV","device":"a","time":"2026-12-31T00:00:00Z","mode":3,"lat":48,"lon":4,"climb":-2,"speed":5,"eph":2,"epv":3})" "\n"
         R"({"class":"TPV","device":"b","time":"2026-12-31T00:00:00Z","mode":2,"lat":49,"lon":4})" "\n";
     require(gps.feed_octets(reinterpret_cast<const uint8_t*>(reports), strlen(reports), 12, 100));
+    require(db.receiver_for(ModelField::GnssFixAccuracyVerticalM).peer == 1);
     auto s = db.snapshot(100);
     check(s[Q::Position].peer == 2 && s[Q::Position].value == 49 && s[Q::FixType].value == 2 &&
           !s[Q::VerticalSpeedMs].valid && !s[Q::HorizontalAccuracyM].valid, "GPSD device separation at equal UTC and receipt");
@@ -108,6 +109,31 @@ int main() {
         check(sink.data.find(R"("path":"environment.wind.angleApparent","value":null)") != std::string::npos &&
               sink.data.find(R"("path":"environment.wind.speedApparent","value":null)") != std::string::npos,
               "Signal K nulls for both lost readings");
+    }
+    {
+        Rig r;
+        require(r.f.send("TIROT,60,A"));
+        require(!r.f.send("TIROT,60oops,V"));
+        require(near(r.read()[Q::RateOfTurnDegS].value, 1) && r.read()[Q::RateOfTurnDegS].valid);
+        require(!r.f.send("IIMWD,280,T,1e30,M,12,N,6.17,M"));
+        require(!r.f.send("IIMWD,361,T,275,M,12,N,6.17,M"));
+        require(r.f.send("WIMDA,29.91,I,1.013,B,18.2,C,16.7,C,72.5,12.3,9.4,C,123.4,T,121.1,M,7.8,N,4.0,M"));
+        require(r.f.store.model().wind.truewind.speed_m_s.valid);
+        require(r.f.send("IIMWV,045,T,5,N,V"));
+        const auto& wind = r.f.store.model().wind.truewind;
+        check(!wind.speed_m_s.valid && !wind.speed_kn.valid, "True wind loss clears both speed units");
+    }
+    {
+        Rig r;
+        require(r.f.send("IIMWV,045,R,5,N,A",10,'$',1));
+        const auto first = r.f.now;
+        require(r.f.send("IIMWV,315,R,12,N,A",10,'$',2));
+        r.f.input.disconnect(10,2,r.f.now);
+        SignalKMiniConfig cfg;
+        SignalKTypedModelView<double> view(r.f.store,cfg,r.f.now);
+        SignalKMappedValue<double> speed;
+        check(view.current_value(ModelField::WindApparentSpeedKn,speed) && speed.peer == 1 &&
+              speed.last_update_us == first && near(speed.number,knots_to_mps(5.0)), "REST uses surviving wind and its original age");
     }
     return risks ? 1 : 0;
 }
