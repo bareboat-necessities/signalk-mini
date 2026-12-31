@@ -39,6 +39,24 @@ int main(int argc, char** argv) {
     REQUIRE(input.delta(R"({"context":"vessels.boat","updates":[{"$source":"n2k","values":[{"path":"navigation.position","value":null},{"path":"navigation.headingTrue","value":null}]}]})",3,utc));
     REQUIRE(!store.snapshot(3)[Quantity::Position].valid && !store.snapshot(3)[Quantity::HeadingTrueDeg].valid);
     REQUIRE(input.label(200) == "n2k");
+    REQUIRE(input.delta(R"({"context":"vessels.boat","updates":[{"$source":"n2k","values":[{"path":"navigation.position","value":{"latitude":1,"longitude":2}}]}]})",4,utc));
+    REQUIRE(store.snapshot(4)[Quantity::Position].valid);
+    REQUIRE(input.delta(R"({"context":"vessels.boat","updates":[{"$source":"n2k","values":[{"path":"navigation.gnss.fixValid","value":null}]}]})",5,utc));
+    REQUIRE(!store.snapshot(5)[Quantity::Position].valid);
+    {
+        store.model().sea.depth_m.set(42.5,6);
+        store.mark_changed(ModelField::SeaDepthM,10,6);
+        REQUIRE(input.delta(R"({"context":"vessels.boat","updates":[{"$source":"n2k","values":[{"path":"environment.depth.belowTransducer","value":33.5}]}]})",7,utc));
+        SignalKMiniConfig config;
+        SignalKPublisher<double> pub(store,config);
+        struct Sink {
+            std::string data;
+            void write_signal_k_delta(const char* s, size_t n) { data.append(s,n); }
+        } sink;
+        pub.publish_pending(sink);
+        REQUIRE(sink.data.find("42.5") != std::string::npos);
+        REQUIRE(sink.data.find("33.5") == std::string::npos);
+    }
     REQUIRE(curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK);
     {
         SignalKEndpoint endpoint;

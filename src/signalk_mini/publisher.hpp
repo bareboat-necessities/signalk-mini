@@ -142,7 +142,6 @@ public:
         while (processed < max_changes && store_.changes().pop(change, &slot)) {
             ++processed;
 
-            if (change.field != ModelField::AisTargetsObject && store_.remote(store_.source_id_for(change.field))) continue;
             const char* source_label = label_for_source(change.source_id);
             SignalKMappedValue<Real> mapped;
             const bool mapped_ok = change.field != ModelField::AisTargetsObject &&
@@ -166,6 +165,9 @@ public:
             else if (change.fix_lost && change.field != ModelField::GnssFixValid) continue;
             if (change.fix_lost && change.field == ModelField::GnssFixValid) mapped.boolean = false;
             if (!mapped_ok && !lost) continue;
+            const auto current = store_.source_id_for(change.field);
+            const auto* own = current == change.source_id ? nullptr : store_.source_values().find(mapped.path, change.source_id);
+            if (store_.remote(current) && !own && !change.fix_lost) continue;
             if (frame.open() && change.source_id == frame_source_id && mapped.path == last_path) continue;
 
             if (frame.open() && (change.source_id != frame_source_id || frame.count() >= MaxBatchValues)) flush(sink, frame);
@@ -179,7 +181,6 @@ public:
             // For a multi-source path the model holds whichever source wrote
             // last; send this change's own source value instead.
             last_path = mapped.path;
-            const SourceValueEntry* own = store_.source_values().find(mapped.path, change.source_id);
             if (lost) {
                 add_or_split(sink, frame, mapped.path, [](SignalKJsonStreamWriter& out) { return out.append_raw("null"); });
             } else if (change.fix_lost) {

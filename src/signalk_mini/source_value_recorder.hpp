@@ -31,6 +31,11 @@ public:
         if (had_value && previous_source_id != source_id) multi_source_[index >> 3u] |= bit;
         if ((multi_source_[index >> 3u] & bit) == 0) return;
 
+        remember(field, source_id, now_us);
+    }
+
+    // Also called before a receive-only input replaces a pending local value.
+    void remember(ModelField field, SourceId source_id, uint64_t now_us) {
         SignalKMappedValue<Real> mapped;
         if (!mapper_.map_field(store_.model(), field, mapped) || !mapped.path) return;
         SourceValueEntry entry;

@@ -5,6 +5,7 @@
 #include <string>
 #include <gpsd.hpp>
 #include "model_store.hpp"
+#include "source_value_recorder.hpp"
 #include "signalk_paths.hpp"
 #include "units.hpp"
 
@@ -146,6 +147,12 @@ private:
         store_.mark_changed(ModelField::AisTargetsObject,id,now);
     }
 
+    void preserve_local(ModelField field, uint64_t receipt) {
+        const auto id = store_.source_id_for(field);
+        if (store_.pending_change_count() && store_.has_value(field) && !store_.remote(id))
+            SourceValueRecorder<Real>(store_).remember(field, id, receipt);
+    }
+
     void apply(const std::string& context, const std::string& path, JsonVariantConst value,
                const char* source, const char* time, uint64_t now, int64_t utc) {
         using namespace signalk_path;
@@ -162,8 +169,10 @@ private:
         auto& model = store_.model();
         auto& fix = model.gnss.fix;
         if (path == NavigationPosition || path == NavigationGnssFixValid) {
-            if (path == NavigationGnssFixValid && (!value.is<bool>() || value.as<bool>())) return;
+            if (path == NavigationGnssFixValid && !value.isNull() && (!value.is<bool>() || value.as<bool>())) return;
             if (path == NavigationPosition && !value.isNull() && !coordinates(value)) { ++rejected_; return; }
+            preserve_local(ModelField::GnssFixLatDeg, fix.fix_lat_deg.last_update_us);
+            preserve_local(ModelField::GnssFixValid, fix.fix_valid.last_update_us);
             const auto before = fix;
             fix.source.value = ship_data_model::SensorSource::signalk;
             if (time) {
@@ -183,6 +192,7 @@ private:
             return;
         }
         auto scalar = [&](auto& stamp, ModelField field, Quantity q, double scale) {
+            preserve_local(field, stamp.last_update_us);
             if (value.isNull()) {
                 if (auto* nav = store_.navigation()) nav->invalidate(id,q,now);
                 if (store_.source_id_for(field) != id) return;
