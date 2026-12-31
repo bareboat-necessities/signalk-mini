@@ -317,7 +317,24 @@ int main() {
     REQUIRE(send_all(nmea_connection.get(), mwv));
     REQUIRE(wait_for_signal_k_wind_delta(signalk_client.get(), 3000));
 
+    // Exercise close callbacks while a slow reader and the producer stay live.
+    Fd slow = connect_loopback(signalk_port, 3000);
+    REQUIRE(slow.valid());
+    int window = 512;
+    REQUIRE(::setsockopt(slow.get(), SOL_SOCKET, SO_RCVBUF, &window, sizeof(window)) == 0);
+    std::thread producer([&] {
+        while (running.load()) {
+            REQUIRE(send_all(nmea_connection.get(), mwv));
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
+    for (int i = 0; i < 12; ++i) {
+        Fd transient = connect_loopback(signalk_port, 3000);
+        REQUIRE(transient.valid());
+        REQUIRE(wait_for_signal_k_hello(transient.get(), 3000));
+    }
     running = false;
+    producer.join();
     loop_thread.join();
     return 0;
 }

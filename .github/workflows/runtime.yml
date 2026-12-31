@@ -1,0 +1,44 @@
+name: Runtime reliability
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  push:
+    branches: [main]
+    tags: ['v*']
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+concurrency:
+  group: runtime-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  sanitizers:
+    name: Sanitizer (${{ matrix.mode }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    container: debian:trixie
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [address-undefined, thread]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/native
+        with:
+          profile: ${{ matrix.mode }}
+      - run: bash ci/runtime.sh ${{ matrix.mode }}
+        env:
+          EXTENDED: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'stress') }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports-${{ matrix.mode }}-${{ github.sha }}
+          path: |
+            build-*/Testing/Temporary/
+            build-*/reports/
+          if-no-files-found: error
