@@ -381,3 +381,5 @@ Default TCP/UDP ports:
 
 - Signal K TCP server: `20223`
 - NMEA0183 UDP listener: `0.0.0.0:10110`
+
+See the [native C++ library guide](docs/native.md) for offline parsing, CMake targets and licensing status.
