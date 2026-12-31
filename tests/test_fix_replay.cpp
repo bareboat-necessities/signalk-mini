@@ -1,0 +1,45 @@
+#include "replay.hpp"
+int main() {
+    std::printf("Bytes for DataModel<double> %zu, ModelStore<double> %zu\n",
+                sizeof(ship_data_model::DataModel<double>), sizeof(ModelStore<double>));
+    const char* rmc = "GPRMC,123519.250,A,4807.038,N,01131.000,E,022.4,084.4,311226,003.1,W";
+    {
+        Feed f;
+        require(f.send("IIMWV,315.0,R,12.2,N,A") && f.send("SDDPT,12.5,-1.5") && f.send("HEHDT,179.2,T"));
+        const auto& m = f.store.model();
+        check(m.wind.apparent.direction_deg.value == -45 && std::abs(m.wind.apparent.speed_kn.value-12.2)<0.001
+              && m.sea.depth_m.value == 12.5 && m.sea.depth_offset_m.value == -1.5
+              && std::abs(m.ins.imu.heading_deg.value-179.2)<0.001, "Wind, depth/offset and heading decode");
+    }
+    {
+        Feed f;
+        require(f.send(rmc));
+        const auto& g = f.store.model().gnss.fix;
+        const double t = g.timestamp_s.value;
+        std::printf("RMC timestamp_s %.3f, expected UTC 2026-12-31 12:35:19.250\n", t);
+        const bool dated = g.date_year.value == 2026 && g.date_month.value == 12 && g.date_day.value == 31;
+        check(std::abs(t-1798720519.250)<0.001 || (dated && std::abs(t-45319.250)<0.001),
+              "RMC preserves UTC to millisecond precision");
+        f.send("GPRMC,123520.250,V,,,,,,,311226,,,N");
+        check(!g.fix_valid.valid || !g.fix_valid.value, "Void RMC clears fix validity");
+    }
+    {
+        Feed f;
+        require(f.send("GPGGA,123522.00,4807.038,N,01131.000,E,1,08,0.9,10.0,M,46.9,M,,"));
+        f.send("GPGGA,123523.00,,,,,0,00,99.99,,,,,,");
+        const auto& g = f.store.model().gnss.fix;
+        check(!g.fix_valid.valid || !g.fix_valid.value, "Zero-quality GGA clears fix validity");
+    }
+    {
+        Feed f;
+        require(f.send(rmc, 10));
+        f.send("GPRMC,123521.250,A,4707.038,N,,,,,311226,,,A", 11);
+        const auto& g = f.store.model().gnss.fix;
+        check(!(g.fix_valid.valid && g.fix_valid.value && g.fix_lat_deg.valid && g.fix_lon_deg.valid
+                && g.fix_lat_deg.last_update_us != g.fix_lon_deg.last_update_us),
+              "Incomplete RMC cannot produce a mixed position");
+        check(!g.fix_lon_deg.valid || f.store.source_id_for(ModelField::GnssFixLonDeg) == 10,
+              "Omitted longitude retains correct source if kept");
+    }
+    return risks ? 1 : 0;
+}
