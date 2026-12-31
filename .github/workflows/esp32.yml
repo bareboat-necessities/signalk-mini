@@ -33,7 +33,6 @@ jobs:
           path: |
             ~/.local/mini-cli
             ~/.arduino15
-            !~/.arduino15/staging
             ~/Arduino/libraries
           key: arduino-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/esp32.yml') }}
       - run: echo "$HOME/.local/mini-cli" >> "$GITHUB_PATH"
@@ -47,6 +46,7 @@ jobs:
           arduino-cli core install esp32:esp32@4.0.0
           arduino-cli lib update-index
           arduino-cli lib install --no-deps M5GFX@0.3.3 M5Unified@0.3.3 ArduinoJson@7.4.3
+          arduino-cli cache clean
       - uses: actions/cache@v4
         with:
           path: ~/.cache/arduino
