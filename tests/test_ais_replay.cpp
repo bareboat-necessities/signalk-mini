@@ -62,8 +62,9 @@ int main() {
         const char* first = "AIVDM,2,1,7,B,51mg=5@2Fe3t<4hk7;=@E=B1HE=<Dh000000,0";
         const char* second = "AIVDM,2,2,7,B,000U1PR347?os;B0DPSlP00000000000000,2";
         auto& ais = f.store.model().ais;
-        require(f.send(first,10,'!',42));
-        f.send(second,10,'!',43);
+        for (uint64_t peer = 0; peer < nmea0183_connector::NMEA_AIS_MULTIPART_SLOT_COUNT; ++peer)
+            require(f.send(first,10,'!',42+peer));
+        f.send(second,10,'!',99);
         check(!ais.static_voyage.mmsi.valid, "Same channel and sequence on another peer");
         require(f.send(first,10,'!',43));
         f.input.disconnect(10,43);
