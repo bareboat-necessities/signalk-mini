@@ -5,7 +5,7 @@ build=build-$profile
 mkdir -p "$build/reports"
 reports=$PWD/$build/reports
 cmake --preset "$profile" -DSIGNALK_MINI_CLIENT=ON -DFETCHCONTENT_SOURCE_DIR_ARDUINOJSON="${JSON_SOURCE:-$PWD/build-json}"
-tests=(test_bbn_selection test_instrument_selection test_fix_replay test_navigation_snapshot test_navigation_peers test_ais_replay
+tests=(test_bbn_selection test_bbn_edges test_instrument_selection test_fix_replay test_navigation_snapshot test_navigation_peers test_ais_replay
        test_snapshot_handoff test_signalk_mini_tcp_integration test_gpsd_runtime
        test_signalk_slow_client test_websocket_codec test_nmea_multipart test_ubx_parser
        test_model_store_perf test_signalk_mini_websocket_integration)

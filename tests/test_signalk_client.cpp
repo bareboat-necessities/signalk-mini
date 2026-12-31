@@ -246,7 +246,94 @@ void issue_replay() {
 }
 
 
+template<class Real>
+void ordering_replay() {
+    NavigationState<Real> nav;
+    ModelStore<Real> db;
+    db.set_navigation(&nav);
+    SignalKInput<Real> in(db);
+    const auto utc = ship_data_model::midnight_us(2026,12,31) + 5000000;
+    REQUIRE(in.initial(R"({"self":"boat","vessels":{"boat":{}}})",1,utc));
+    auto send = [&](int second, const char* value, uint64_t now, const char* path = "navigation.headingTrue") {
+        std::string json = R"({"context":"vessels.boat","updates":[{"$source":"compass","timestamp":"2026-12-31T00:00:0)";
+        json += std::to_string(second);
+        json += R"(Z","values":[{"path":")";
+        json += path;
+        json += R"(","value":)";
+        json += value;
+        json += "}]}]}";
+        REQUIRE(in.delta(json,now,utc));
+    };
+    const auto q = Quantity::HeadingTrueDeg;
+    send(3,"1.5707963267948966",1000);
+    auto first = db.snapshot(1000);
+    REQUIRE(first[q].valid && std::abs(first[q].value-90)<0.001);
+    send(2,"0",2000);
+    auto next = db.snapshot(2000);
+    REQUIRE(!next.changed(q,first) && next[q].received_us==first[q].received_us);
+    REQUIRE(next[q].valid && std::abs(next[q].value-90)<0.001);
+    send(1,"null",3000);
+    REQUIRE(!db.snapshot(3000).changed(q,first));
+    send(4,"null",4000);
+    REQUIRE(!db.snapshot(4000)[q].valid);
+    send(3,"0",5000);
+    REQUIRE(!db.snapshot(5000)[q].valid);
+    send(5,"0",6000);
+    REQUIRE(db.snapshot(6000)[q].valid && db.snapshot(6000)[q].value==0);
+
+    using Q = Quantity;
+    nav.set_independent_motion(200);
+    const struct { const char* path; Q quantity; } fields[] = {
+        {"navigation.speedOverGround",Q::SpeedOverGroundKn},
+        {"navigation.courseOverGroundTrue",Q::CourseTrueDeg},
+        {"environment.depth.belowTransducer",Q::DepthTransducerM},
+        {"environment.wind.speedApparent",Q::ApparentWindKn},
+    };
+    for (auto field : fields) {
+        send(3,"1",7000,field.path);
+        auto good = db.snapshot(7000);
+        REQUIRE(good[field.quantity].valid);
+        send(2,"0",7100,field.path);
+        send(1,"null",7200,field.path);
+        auto unchanged = db.snapshot(7200);
+        REQUIRE(!unchanged.changed(field.quantity,good) && unchanged.event_sequence == good.event_sequence);
+        REQUIRE(unchanged[field.quantity].received_us == 7000);
+        send(4,"null",7300,field.path);
+        send(3,"1",7400,field.path);
+        REQUIRE(!db.snapshot(7400)[field.quantity].valid);
+        send(5,"0",7500,field.path);
+        REQUIRE(db.snapshot(7500)[field.quantity].valid);
+    }
+    const auto rest = R"({"self":"boat","vessels":{"boat":{"navigation":{"headingTrue":{
+        "$source":"compass","timestamp":"2026-12-31T00:00:06Z","value":1.0}}}}})";
+    REQUIRE(in.initial(rest,8000,utc));
+    send(5,"null",8100);
+    REQUIRE(db.snapshot(8100)[q].received_us == 8000);
+    send(6,"0",8200); // Equal scalar timestamps follow arrival order.
+    REQUIRE(db.snapshot(8200)[q].value == 0);
+    REQUIRE(in.delta(R"({"updates":[{"$source":"compass","values":[
+        {"path":"navigation.headingTrue","value":1}]}]})",8300,utc));
+    send(5,"null",8400);
+    REQUIRE(db.snapshot(8400)[q].received_us == 8300 && db.snapshot(8400)[q].valid);
+    REQUIRE(in.delta(R"({"updates":[{"$source":"backup","timestamp":"2026-12-31T00:00:01Z",
+        "values":[{"path":"navigation.headingTrue","value":2}]}]})",8500,utc));
+    const auto backup = db.snapshot(8500);
+    REQUIRE(backup[q].source == 201);
+    send(5,"1",8600);
+    REQUIRE(!db.snapshot(8600).changed(q,backup) && db.source_id_for(ModelField::ImuHeadingTrueDeg) == 201);
+    send(7,"null",8700);
+    REQUIRE(!db.snapshot(8700).changed(q,backup));
+    in.disconnected(8800);
+    const auto disconnected = db.snapshot(8800);
+    REQUIRE(in.initial(rest,8900,utc));
+    REQUIRE(!db.snapshot(8900)[q].valid && db.snapshot(8900).event_sequence == disconnected.event_sequence);
+    send(7,"1",9000);
+    REQUIRE(db.snapshot(9000)[q].valid && !db.pending_change_count());
+}
+
 int main(int argc, char** argv) {
+    ordering_replay<double>();
+    ordering_replay<float>();
     REQUIRE(argc >= 2);
     REQUIRE(curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK);
     struct Cleanup { ~Cleanup() { curl_global_cleanup(); } } cleanup;

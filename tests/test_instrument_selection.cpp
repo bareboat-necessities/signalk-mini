@@ -135,5 +135,22 @@ int main() {
         check(view.current_value(ModelField::WindApparentSpeedKn,speed) && speed.peer == 1 &&
               speed.last_update_us == first && near(speed.number,knots_to_mps(5.0)), "REST uses surviving wind and its original age");
     }
+    {
+        Rig r;
+        SignalKMiniConfig cfg;
+        SignalKPublisher<double> pub(r.f.store,cfg);
+        struct Sink {
+            std::string data;
+            void write_signal_k_delta(const char* bytes, size_t n) { data.append(bytes,n); }
+        } sink;
+        require(r.f.send("GPVTG,90,T,,M,3,N,5.56,K",10,'$',1));
+        require(r.f.send("GPVTG,120,T,,M,7,N,12.964,K,A",10,'$',2));
+        require(r.f.send("GPVTG,272,T,,M,18,N,33.336,K,N",10,'$',2));
+        pub.publish_pending(sink);
+        check(sink.data.find(R"("path":"navigation.speedOverGround","value":null)") != std::string::npos &&
+              sink.data.find(R"("path":"navigation.courseOverGroundTrue","value":null)") != std::string::npos &&
+              r.f.store.receiver_for(ModelField::GnssSpeedKn).peer == 1 &&
+              near(r.f.store.model().gnss.fix.speed_kn.value,3), "VTG loss publishes nulls and restores surviving peer");
+    }
     return risks ? 1 : 0;
 }
