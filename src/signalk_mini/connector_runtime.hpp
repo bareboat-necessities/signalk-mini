@@ -156,10 +156,16 @@ private:
             if (!connections.allow_rx(connection)) return;
             char text[160];
             async_event_loop::line_to_cstr(line, text);
-            owner.handle_connector_nmea_line(index, text);
+            owner.handle_connector_nmea_line(index, text, reinterpret_cast<uintptr_t>(&connection));
         }
-        void on_close(async_event_loop::ITcpConnection& connection) override { connections.remove(connection); }
-        void on_error(async_event_loop::ITcpConnection& connection, int) override { connections.remove(connection); }
+        void on_close(async_event_loop::ITcpConnection& connection) override {
+            owner.nmea_.disconnect(static_cast<SourceId>(FirstConnectorSourceId + index), reinterpret_cast<uintptr_t>(&connection));
+            connections.remove(connection);
+        }
+        void on_error(async_event_loop::ITcpConnection& connection, int) override {
+            owner.nmea_.disconnect(static_cast<SourceId>(FirstConnectorSourceId + index), reinterpret_cast<uintptr_t>(&connection));
+            connections.remove(connection);
+        }
         void on_too_many_connections(async_event_loop::ITcpConnection& connection) override { connection.close(); }
     };
 
@@ -347,6 +353,7 @@ private:
     }
 
     void on_connector_tcp_disconnected(size_t index) {
+        nmea_.disconnect(static_cast<SourceId>(FirstConnectorSourceId + index));
 #if !defined(ARDUINO)
         ConnectorRuntimeSlot& slot = connector_slot(index);
         if (slot.gpsd_input) slot.gpsd_input->on_disconnected();
@@ -471,17 +478,17 @@ private:
             for (int i = 0; i <= n; ++i) {
                 if (begin[i] == '\r' || begin[i] == '\n' || begin[i] == '\0') {
                     begin[i] = '\0';
-                    if (*line) handle_connector_nmea_line(index, line);
+                    if (*line) handle_connector_nmea_line(index, line, slot.udp_listener.sender());
                     line = begin + i + 1;
                 }
             }
         }
     }
 
-    void handle_connector_nmea_line(size_t index, const char* text) {
+    void handle_connector_nmea_line(size_t index, const char* text, uint64_t peer = 0) {
         const ConnectorRuntimeSlot& slot = connector_slot(index);
         const SourceId source_id = static_cast<SourceId>(FirstConnectorSourceId + index);
-        if (nmea_.feed_line(text, source_id, loop_.clock().micros(), slot.nmea0183_validate_checksum, connector_sensor_source(index))) listener_.on_connector_model_changed();
+        if (nmea_.feed_line(text, source_id, loop_.clock().micros(), slot.nmea0183_validate_checksum, connector_sensor_source(index), peer)) listener_.on_connector_model_changed();
     }
 
     bool transmit_to_tcp_server_connections(ConnectionRegistry<MaxConnectionsPerConnector>& connections, const uint8_t* data, size_t length) {

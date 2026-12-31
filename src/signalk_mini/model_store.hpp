@@ -16,12 +16,13 @@ inline uint32_t model_change_timestamp_ms(uint64_t now_us) {
 struct ModelChange {
     ModelField field = ModelField::None;
     SourceId source_id = 0;
-    bool fix_lost = false;
+    bool fix_lost : 1;
+    bool ais_position : 1;
     uint32_t timestamp_ms = 0;
     uint32_t sequence = 0;
-    ModelChange() = default;
+    ModelChange() : fix_lost(false), ais_position(false) {}
     ModelChange(ModelField field_, SourceId id, uint32_t ms, uint32_t seq)
-        : field(field_), source_id(id), timestamp_ms(ms), sequence(seq) {}
+        : field(field_), source_id(id), fix_lost(false), ais_position(false), timestamp_ms(ms), sequence(seq) {}
 };
 
 template<size_t Capacity>
@@ -30,8 +31,8 @@ public:
     static_assert(Capacity > 0, "ModelChangeQueue capacity must be greater than zero");
     static_assert(Capacity <= MaxSupportedModelChangeQueueCapacity, "ModelChangeQueue capacity exceeds compact index range");
 
-    bool push(const ModelChange& change) {
-        if (coalesce(change)) return true;
+    bool push(const ModelChange& change, uint16_t slot = UINT16_MAX) {
+        if (coalesce(change, slot)) return true;
 
         if (count_ == Capacity) {
             tail_ = advance(tail_);
@@ -39,6 +40,7 @@ public:
             ++dropped_count_;
         }
         items_[head_] = change;
+        slots_[head_] = slot;
         head_ = advance(head_);
         ++count_;
         ++enqueued_count_;
@@ -46,9 +48,10 @@ public:
         return true;
     }
 
-    bool pop(ModelChange& change) {
+    bool pop(ModelChange& change, uint16_t* slot = nullptr) {
         if (count_ == 0) return false;
         change = items_[tail_];
+        if (slot) *slot = slots_[tail_];
         tail_ = advance(tail_);
         --count_;
         return true;
@@ -68,13 +71,14 @@ private:
         return next == Capacity ? 0 : next;
     }
 
-    bool coalesce(const ModelChange& change) {
+    bool coalesce(const ModelChange& change, uint16_t slot) {
         for (uint16_t offset = 0; offset < count_; ++offset) {
             const uint16_t reverse_offset = static_cast<uint16_t>(count_ - 1u - offset);
             const uint16_t index = static_cast<uint16_t>((tail_ + reverse_offset) % Capacity);
             ModelChange& existing = items_[index];
-            if (existing.field == change.field && existing.source_id == change.source_id) {
+            if (existing.field == change.field && existing.source_id == change.source_id && slots_[index] == slot) {
                 existing.fix_lost = change.fix_lost;
+                existing.ais_position |= change.ais_position;
                 existing.timestamp_ms = change.timestamp_ms;
                 existing.sequence = change.sequence;
                 ++coalesced_count_;
@@ -85,6 +89,7 @@ private:
     }
 
     ModelChange items_[Capacity]{};
+    uint16_t slots_[Capacity]{};
     uint16_t head_ = 0;
     uint16_t tail_ = 0;
     uint16_t count_ = 0;
@@ -289,10 +294,15 @@ public:
             autopilot_state_source_id_ = source_id;
         }
         ModelChange change{field, source_id, model_change_timestamp_ms(now_us), ++sequence_};
+        uint16_t slot = UINT16_MAX;
+        if (field == ModelField::AisTargetsObject && model_.ais.targets.last_slot >= 0)
+            slot = static_cast<uint16_t>(model_.ais.targets.last_slot);
         if (field == ModelField::GnssFixLatDeg || field == ModelField::GnssFixLonDeg ||
             field == ModelField::GnssFixValid || field == ModelField::GnssFixAltitudeHaeM)
             change.fix_lost = model_.gnss.fix.fix_valid.valid && !model_.gnss.fix.fix_valid.value;
-        changes_.push(change);
+        if (slot < model_.ais.targets.slots())
+            change.ais_position = model_.ais.targets.targets[slot].last_position_update_us == now_us;
+        changes_.push(change, slot);
     }
 
 private:

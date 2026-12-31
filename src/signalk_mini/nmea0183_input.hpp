@@ -154,11 +154,15 @@ class Nmea0183Input {
 public:
     explicit Nmea0183Input(ModelStore<Real>& store) : store_(store) {}
 
+    void disconnect(SourceId id, uint64_t peer = 0) { rx_.disconnect_stream(id, peer); }
+
     bool feed_line(const char* line,
                    SourceId source_id,
                    uint64_t now_us,
                    bool validate_checksum = true,
-                   ship_data_model::SensorSource source = ship_data_model::SensorSource::serial) {
+                   ship_data_model::SensorSource source = ship_data_model::SensorSource::serial,
+                   uint64_t peer = 0) {
+        rx_.select_stream(source_id, peer);
         const nmea0183_connector::NmeaTokenizeResult tokens = nmea0183_connector::tokenize_nmea_line(line);
         const nmea0183_connector::NmeaToken* token = tokens.first_sentence();
         if (!token) return false;
@@ -179,10 +183,22 @@ public:
         const auto previous_heading_deg = store_.model().ins.imu.heading_deg;
         const uint32_t sky_view_sequence_before = store_.model().gnss.sky_view.sequence;
 
+        const auto safety_before = store_.model().ais.safety_text.mmsi.revision;
+        const auto own_before = store_.model().ais.own_vessel.mmsi;
+        const auto targets_before = store_.model().ais.targets.sequence;
         const uint32_t decoded_before = rx_.seatalk_receiver().decoded_count();
         const bool applied = rx_.apply_sentence(sentence, store_.model(), now_us, source);
         if (!applied) return false;
 
+        // A fragment or a position report need not contain any safety data.
+        // Announcing an absent safety object makes the REST snapshot unwritable.
+        if (safety_before != store_.model().ais.safety_text.mmsi.revision)
+            mark(ModelField::AisSafetyObject, source_id, now_us);
+        if (own_before.revision != store_.model().ais.own_vessel.mmsi.revision ||
+            own_before.value != store_.model().ais.own_vessel.mmsi.value)
+            mark(ModelField::AisOwnVesselObject, source_id, now_us);
+        if (sentence_id == NmeaSentenceId::VDM && targets_before != store_.model().ais.targets.sequence)
+            mark(ModelField::AisTargetsObject, source_id, now_us);
         if (magnetic_heading_only) {
             store_.model().ins.imu.heading_deg = previous_heading_deg;
         }
@@ -288,7 +304,7 @@ private:
         case NmeaSentenceId::TPR:
         case NmeaSentenceId::TPT: mark_trawl(source_id, now_us); break;
         case NmeaSentenceId::VDM:
-        case NmeaSentenceId::VDO: mark(ModelField::AisTargetsObject, source_id, now_us); mark(ModelField::AisOwnVesselObject, source_id, now_us); mark(ModelField::AisSafetyObject, source_id, now_us); break;
+        case NmeaSentenceId::VDO: break;
         case NmeaSentenceId::ABK:
         case NmeaSentenceId::ADS:
         case NmeaSentenceId::AGA:

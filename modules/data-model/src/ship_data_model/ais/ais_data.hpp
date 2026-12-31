@@ -2,9 +2,23 @@
 
 #include "../core_data_types.hpp"
 
+#if !defined(ARDUINO) && !defined(SIGNALK_MINI_FIXED_AIS)
+#include <unordered_map>
+#include <vector>
+#endif
+
 namespace ship_data_model {
 
-static const uint8_t AIS_TARGET_TABLE_CAPACITY = 16;
+#if defined(ARDUINO) || defined(SIGNALK_MINI_FIXED_AIS)
+inline constexpr size_t AIS_TARGET_TABLE_CAPACITY = 16;
+#else
+#ifndef SIGNALK_MINI_AIS_CAPACITY
+#define SIGNALK_MINI_AIS_CAPACITY 4096
+#endif
+inline constexpr size_t AIS_TARGET_TABLE_CAPACITY = SIGNALK_MINI_AIS_CAPACITY;
+static_assert(AIS_TARGET_TABLE_CAPACITY > 0 && AIS_TARGET_TABLE_CAPACITY <= 64000, "Unsupported AIS snapshot size");
+#endif
+enum class AisEvent { Updated, Stale, Expired, Evicted };
 static const uint8_t AIS_AREA_NOTICE_SUBAREA_CAPACITY = 4;
 static const uint8_t AIS_DGNSS_PAYLOAD_PREFIX_BYTES = 32;
 
@@ -43,6 +57,9 @@ struct TrackedTargetData {
 
 template<typename Real = float>
 struct AisTargetData {
+    uint8_t input_id = 0;
+    uint8_t position_input_id = 0;
+    uint8_t name_input_id = 0;
     Setting<SensorSource> source;
     bool occupied = false;
     Stamped<int32_t> mmsi;
@@ -74,9 +91,76 @@ struct AisTargetData {
     uint64_t last_static_update_us = 0;
 };
 
-template<typename Real = float, uint8_t MaxTargets = AIS_TARGET_TABLE_CAPACITY>
+template<typename Real = float, size_t MaxTargets = AIS_TARGET_TABLE_CAPACITY>
 struct AisTargetTableData {
-    AisTargetData<Real> targets[MaxTargets];
+    using Target = AisTargetData<Real>;
+    using Observer = void (*)(void*, AisEvent, int32_t, uint64_t);
+    Observer observer = nullptr;
+    void* context = nullptr;
+    int32_t last_slot = -1;
+    uint32_t sequence = 0;
+#if defined(ARDUINO) || defined(SIGNALK_MINI_FIXED_AIS)
+    Target targets[MaxTargets]{};
+    size_t slots() const { return MaxTargets; }
+    int32_t find(int32_t mmsi) const {
+        for (size_t i = 0; i < slots(); ++i)
+            if (targets[i].occupied && targets[i].mmsi.value == mmsi) return static_cast<int32_t>(i);
+        return -1;
+    }
+#else
+    // Grow on demand. Keep the first slots addressable for direct model writers.
+    std::vector<Target> targets = std::vector<Target>(MaxTargets < 4 ? MaxTargets : 4);
+    std::unordered_map<int32_t, size_t> by_mmsi;
+    size_t slots() const { return targets.size(); }
+    int32_t find(int32_t mmsi) const {
+        auto it = by_mmsi.find(mmsi);
+        return it == by_mmsi.end() ? -1 : static_cast<int32_t>(it->second);
+    }
+#endif
+    void notify(AisEvent event, int32_t mmsi, uint64_t now) {
+        if (observer) observer(context, event, mmsi, now);
+    }
+    void release(size_t slot) {
+#if !defined(ARDUINO) && !defined(SIGNALK_MINI_FIXED_AIS)
+        by_mmsi.erase(targets[slot].mmsi.value);
+#endif
+        targets[slot] = Target{};
+    }
+    Target& touch(int32_t mmsi, uint64_t now) {
+        const int32_t existing = find(mmsi);
+        size_t slot = existing >= 0 ? static_cast<size_t>(existing) : slots();
+        if (existing < 0) {
+            if (static_cast<size_t>(target_count.value) < slots()) {
+                slot = 0;
+                while (slot < slots() && targets[slot].occupied) ++slot;
+            }
+#if !defined(ARDUINO) && !defined(SIGNALK_MINI_FIXED_AIS)
+            if (slot == slots() && slots() < MaxTargets) targets.emplace_back();
+#endif
+            if (slot == slots()) {
+                slot = 0;
+                for (size_t i = 1; i < slots(); ++i)
+                    if (targets[i].last_seen_us < targets[slot].last_seen_us) slot = i;
+                notify(AisEvent::Evicted, targets[slot].mmsi.value, now);
+                release(slot);
+                replacement_count.set(replacement_count.value + 1, now);
+                overflow_count.set(overflow_count.value + 1, now);
+            } else {
+                target_count.set(target_count.value + 1, now);
+            }
+#if !defined(ARDUINO) && !defined(SIGNALK_MINI_FIXED_AIS)
+            by_mmsi[mmsi] = slot;
+#endif
+            targets[slot].occupied = true;
+            targets[slot].first_seen_us = now;
+            targets[slot].mmsi.set(mmsi, now);
+        }
+        last_slot = static_cast<int32_t>(slot);
+        ++sequence;
+        target_count.set(target_count.value, now);
+        targets[slot].last_seen_us = now;
+        return targets[slot];
+    }
     Stamped<int32_t> target_count;
     Stamped<int32_t> replacement_count;
     Stamped<int32_t> overflow_count;
@@ -84,6 +168,7 @@ struct AisTargetTableData {
 
 template<typename Real = float>
 struct AisOwnVesselData : AisMessageHeaderData<Real> {
+    uint8_t position_input_id = 0;
     bool valid = false;
     Stamped<int32_t> navigation_status;
     Stamped<Coordinate> latitude_deg;
@@ -480,41 +565,42 @@ struct AisData {
     AisAddressedSafetyData<Real> addressed_safety;
 };
 
-template<typename Real, uint8_t MaxTargets>
+template<typename Real, size_t MaxTargets>
 int32_t ais_find_target_index(const AisTargetTableData<Real, MaxTargets>& table, int32_t mmsi) {
-    for (uint8_t i = 0; i < MaxTargets; ++i) {
-        const auto& target = table.targets[i];
-        if (target.occupied && target.mmsi.valid && target.mmsi.value == mmsi) return static_cast<int32_t>(i);
-    }
-    return -1;
+    return table.find(mmsi);
 }
 
-template<typename Real, uint8_t MaxTargets>
+template<typename Real, size_t MaxTargets>
 bool ais_clear_target(AisTargetTableData<Real, MaxTargets>& table, int32_t mmsi, uint64_t now_us) {
     const int32_t index = ais_find_target_index(table, mmsi);
     if (index < 0) return false;
-    table.targets[static_cast<uint8_t>(index)] = AisTargetData<Real>{};
+    table.release(static_cast<size_t>(index));
     const int32_t count = table.target_count.valid ? table.target_count.value : 0;
     if (count > 0) table.target_count.set(count - 1, now_us);
     return true;
 }
 
-template<typename Real, uint8_t MaxTargets>
+template<typename Real, size_t MaxTargets>
 void ais_clear_targets(AisTargetTableData<Real, MaxTargets>& table) {
+    const auto observer = table.observer;
+    auto* context = table.context;
     table = AisTargetTableData<Real, MaxTargets>{};
+    table.observer = observer;
+    table.context = context;
 }
 
-template<typename Real, uint8_t MaxTargets>
+template<typename Real, size_t MaxTargets>
 int32_t ais_expire_targets_older_than(AisTargetTableData<Real, MaxTargets>& table,
                                      uint64_t cutoff_us,
                                      uint64_t now_us) {
     int32_t expired = 0;
     int32_t remaining = 0;
-    for (uint8_t i = 0; i < MaxTargets; ++i) {
+    for (size_t i = 0; i < table.slots(); ++i) {
         auto& target = table.targets[i];
         if (!target.occupied) continue;
-        if (target.last_seen_us != 0 && target.last_seen_us < cutoff_us) {
-            target = AisTargetData<Real>{};
+        if (target.last_seen_us < cutoff_us) {
+            table.notify(AisEvent::Expired, target.mmsi.value, now_us);
+            table.release(i);
             ++expired;
         } else {
             ++remaining;
@@ -524,17 +610,17 @@ int32_t ais_expire_targets_older_than(AisTargetTableData<Real, MaxTargets>& tabl
     return expired;
 }
 
-template<typename Real, uint8_t MaxTargets>
+template<typename Real, size_t MaxTargets>
 int32_t ais_mark_targets_stale_older_than(AisTargetTableData<Real, MaxTargets>& table,
                                          uint64_t cutoff_us,
                                          uint64_t now_us) {
     int32_t marked = 0;
-    for (uint8_t i = 0; i < MaxTargets; ++i) {
+    for (size_t i = 0; i < table.slots(); ++i) {
         auto& target = table.targets[i];
         if (!target.occupied || target.stale) continue;
-        if (target.last_seen_us != 0 && target.last_seen_us < cutoff_us) {
+        if ((target.last_position_update_us ? target.last_position_update_us : target.last_seen_us) < cutoff_us) {
             target.stale = true;
-            target.last_seen_us = target.last_seen_us == 0 ? now_us : target.last_seen_us;
+            table.notify(AisEvent::Stale, target.mmsi.value, now_us);
             ++marked;
         }
     }

@@ -2,21 +2,6 @@
 
 // Included inside Nmea0183RxConnector after nmea_ais.hpp.
 
-void ais_remove_target_by_mmsi(ship_data_model::AisTargetTableData<Real>& table,
-                               int32_t mmsi,
-                               uint64_t now_us) {
-    for (uint8_t i = 0; i < ship_data_model::AIS_TARGET_TABLE_CAPACITY; ++i) {
-        auto& target = table.targets[i];
-        if (target.occupied && target.mmsi.valid && target.mmsi.value == mmsi) {
-            target = ship_data_model::AisTargetData<Real>{};
-            if (table.target_count.valid && table.target_count.value > 0) {
-                table.target_count.set(table.target_count.value - 1, now_us);
-            }
-            return;
-        }
-    }
-}
-
 bool ais_enough_bits(size_t payload_len, int32_t fill_bits, size_t bit_count) const {
     const size_t total = payload_len * 6u;
     if (fill_bits < 0 || static_cast<size_t>(fill_bits) > total) return false;
@@ -457,8 +442,7 @@ void ais_copy_own_position_from_position_report(ship_data_model::AisOwnVesselDat
                                                 bool class_b,
                                                 uint64_t now_us) {
     if (pos.navigation_status.valid) own.navigation_status.set(pos.navigation_status.value, now_us);
-    if (pos.latitude_deg.valid) own.latitude_deg.set(pos.latitude_deg.value, now_us);
-    if (pos.longitude_deg.valid) own.longitude_deg.set(pos.longitude_deg.value, now_us);
+    ais_commit_coordinates(pos, own, now_us);
     if (pos.speed_over_ground_kn.valid) own.speed_over_ground_kn.set(pos.speed_over_ground_kn.value, now_us);
     if (pos.course_over_ground_deg.valid) own.course_over_ground_deg.set(pos.course_over_ground_deg.value, now_us);
     if (pos.true_heading_deg.valid) own.true_heading_deg.set(pos.true_heading_deg.value, now_us);
@@ -466,57 +450,48 @@ void ais_copy_own_position_from_position_report(ship_data_model::AisOwnVesselDat
     own.position_accuracy = pos.position_accuracy;
     own.raim = pos.raim;
     own.class_b = class_b;
-    own.last_position_update_us = now_us;
 }
 
 void ais_copy_own_position_from_sar(ship_data_model::AisOwnVesselData<Real>& own,
                                     const ship_data_model::AisSarAircraftPositionData<Real>& sar,
                                     uint64_t now_us) {
-    if (sar.latitude_deg.valid) own.latitude_deg.set(sar.latitude_deg.value, now_us);
-    if (sar.longitude_deg.valid) own.longitude_deg.set(sar.longitude_deg.value, now_us);
+    ais_commit_coordinates(sar, own, now_us);
     if (sar.speed_over_ground_kn.valid) own.speed_over_ground_kn.set(sar.speed_over_ground_kn.value, now_us);
     if (sar.course_over_ground_deg.valid) own.course_over_ground_deg.set(sar.course_over_ground_deg.value, now_us);
     if (sar.timestamp_s.valid) own.timestamp_s.set(sar.timestamp_s.value, now_us);
     own.position_accuracy = sar.position_accuracy;
     own.raim = sar.raim;
     own.sar_aircraft = true;
-    own.last_position_update_us = now_us;
 }
 
 void ais_copy_own_position_from_base_station(ship_data_model::AisOwnVesselData<Real>& own,
                                              const ship_data_model::AisBaseStationData<Real>& base,
                                              uint64_t now_us) {
-    if (base.latitude_deg.valid) own.latitude_deg.set(base.latitude_deg.value, now_us);
-    if (base.longitude_deg.valid) own.longitude_deg.set(base.longitude_deg.value, now_us);
+    ais_commit_coordinates(base, own, now_us);
     own.position_accuracy = base.position_accuracy;
     own.raim = base.raim;
     own.base_station = true;
-    own.last_position_update_us = now_us;
 }
 
 void ais_copy_own_position_from_aton(ship_data_model::AisOwnVesselData<Real>& own,
                                      const ship_data_model::AisAidToNavigationData<Real>& aton,
                                      uint64_t now_us) {
-    if (aton.latitude_deg.valid) own.latitude_deg.set(aton.latitude_deg.value, now_us);
-    if (aton.longitude_deg.valid) own.longitude_deg.set(aton.longitude_deg.value, now_us);
+    ais_commit_coordinates(aton, own, now_us);
     if (aton.timestamp_s.valid) own.timestamp_s.set(aton.timestamp_s.value, now_us);
     own.position_accuracy = aton.position_accuracy;
     own.raim = aton.raim;
     own.aid_to_navigation = true;
-    own.last_position_update_us = now_us;
 }
 
 void ais_copy_own_position_from_long_range(ship_data_model::AisOwnVesselData<Real>& own,
                                            const ship_data_model::AisLongRangeBroadcastData<Real>& lr,
                                            uint64_t now_us) {
     if (lr.navigation_status.valid) own.navigation_status.set(lr.navigation_status.value, now_us);
-    if (lr.latitude_deg.valid) own.latitude_deg.set(lr.latitude_deg.value, now_us);
-    if (lr.longitude_deg.valid) own.longitude_deg.set(lr.longitude_deg.value, now_us);
+    ais_commit_coordinates(lr, own, now_us);
     if (lr.speed_over_ground_kn.valid) own.speed_over_ground_kn.set(lr.speed_over_ground_kn.value, now_us);
     if (lr.course_over_ground_deg.valid) own.course_over_ground_deg.set(lr.course_over_ground_deg.value, now_us);
     own.position_accuracy = lr.position_accuracy;
     own.raim = lr.raim;
-    own.last_position_update_us = now_us;
 }
 
 void ais_copy_own_static_from_voyage(ship_data_model::AisOwnVesselData<Real>& own,
@@ -612,27 +587,31 @@ bool apply_ais_vdm_vdo_with_own_vessel(const NmeaSentence& sentence,
     }
 
     if (own_sentence) {
-        ship_data_model::DataModel<Real> scratch;
-        if (have_header && header.message_type == AIS_MESSAGE_TYPE_STATIC_DATA_REPORT) ais_reset_type24_merge_if_new_mmsi(scratch.ais, header.mmsi);
+        ship_data_model::AisData<Real> scratch;
+        if (have_header && model.ais.own_vessel.mmsi.value == header.mmsi)
+            scratch.own_vessel = model.ais.own_vessel;
+        if (have_header && header.message_type == AIS_MESSAGE_TYPE_STATIC_DATA_REPORT) ais_reset_type24_merge_if_new_mmsi(scratch, header.mmsi);
         const bool parsed = control
             ? apply_ais_control_vdm_vdo(sentence, scratch, now_us, source)
             : apply_ais_vdm_vdo(sentence, scratch, now_us, source);
         if (!parsed) return false;
         if (!payload || !have_header) return true;
-        if (control) ais_update_control_enhanced_fields(payload, payload_len, fill_bits, header, now_us, scratch.ais);
-        else ais_update_enhanced_fields(payload, payload_len, fill_bits, header, now_us, source, scratch.ais);
-        ais_update_own_vessel_from_latest(scratch.ais, header, now_us, source);
-        model.ais.own_vessel = scratch.ais.own_vessel;
+        if (control) ais_update_control_enhanced_fields(payload, payload_len, fill_bits, header, now_us, scratch);
+        else ais_update_enhanced_fields(payload, payload_len, fill_bits, header, now_us, source, scratch);
+        ais_update_own_vessel_from_latest(scratch, header, now_us, source);
+        model.ais.own_vessel = scratch.own_vessel;
         return true;
     }
 
     const bool parsed = control
-        ? apply_ais_control_vdm_vdo(sentence, model, now_us, source)
-        : apply_ais_vdm_vdo(sentence, model, now_us, source);
+        ? apply_ais_control_vdm_vdo(sentence, model.ais, now_us, source)
+        : apply_ais_vdm_vdo(sentence, model.ais, now_us, source);
     if (!parsed) return false;
     if (!payload || !have_header) return true;
 
     if (control) ais_update_control_enhanced_fields(payload, payload_len, fill_bits, header, now_us, model.ais);
     else ais_update_enhanced_fields(payload, payload_len, fill_bits, header, now_us, source, model.ais);
+    if (model.ais.targets.find(header.mmsi) >= 0)
+        model.ais.targets.notify(ship_data_model::AisEvent::Updated, header.mmsi, now_us);
     return true;
 }

@@ -27,6 +27,22 @@ public:
         last_apb_sender_id_[2] = '\0';
     }
 
+    void select_stream(uint8_t id, uint64_t peer) { input_id_ = id; peer_ = peer; }
+    void disconnect_stream(uint8_t id, uint64_t peer) {
+        auto reset = [&](auto& record) {
+            if (record.input_id == id && record.peer == peer) reset_multipart_record(record);
+        };
+        for (auto& record : state_.ais_messages) reset(record);
+        for (auto& record : state_.navtex_messages) reset(record);
+        reset(state_.ais_message);
+        reset(state_.navtex_message);
+        reset(state_.text_message);
+        reset(state_.generic_multipart_message);
+        reset(state_.inmarsat_message);
+        reset(state_.seatalk_message);
+        reset(dsc_state_.multipart);
+    }
+
     const char* last_error() const { return last_error_; }
     ship_data_model::AutopilotMode last_apb_mode() const { return last_apb_mode_; }
     const char* last_apb_sender_id() const { return last_apb_sender_id_; }
@@ -185,6 +201,8 @@ public:
     }
 
 private:
+    uint8_t input_id_ = 0;
+    uint64_t peer_ = 0;
     const char* last_error_;
     ship_data_model::AutopilotMode last_apb_mode_;
     char last_apb_sender_id_[3];

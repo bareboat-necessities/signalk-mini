@@ -168,7 +168,7 @@ static AisPayload make_type22_channel_management_payload() {
 }
 
 static const ship_data_model::AisTargetData<float>* find_target(const ship_data_model::AisTargetTableData<float>& table, int32_t mmsi) {
-    for (uint8_t i = 0; i < ship_data_model::AIS_TARGET_TABLE_CAPACITY; ++i) {
+    for (size_t i = 0; i < table.slots(); ++i) {
         if (table.targets[i].occupied && table.targets[i].mmsi.valid && table.targets[i].mmsi.value == mmsi) {
             return &table.targets[i];
         }

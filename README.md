@@ -382,4 +382,23 @@ Default TCP/UDP ports:
 - Signal K TCP server: `20223`
 - NMEA0183 UDP listener: `0.0.0.0:10110`
 
+### AIS traffic and streams
+
+Use a different source ID for each input and pass a stable peer ID as the last
+argument to `Nmea0183Input::feed_line` for multiplexed inputs. Call
+`disconnect(source, peer)` before reusing a peer ID. The daemon does this
+for TCP and distinguishes IPv4 UDP senders by address and port.
+
+Desktop traffic storage grows on demand up to `SIGNALK_MINI_AIS_CAPACITY`
+(default 4096). Set this compile definition consistently across translation
+units. Arduino or `SIGNALK_MINI_FIXED_AIS` uses 16 inline slots. Read a
+target by `table.find(mmsi)` (negative means absent), then index
+`table.targets`. Use `slots()` for iteration. References can be invalidated
+on the next input. Use `touch(mmsi, now_us)` for indexed insertion.
+Set `table.observer` and `table.context` for synchronous update, stale,
+expiry and eviction callbacks. Avoid reentry. Call
+`ais_mark_targets_stale_older_than` and `ais_expire_targets_older_than`
+with monotonic cutoffs appropriate to the application. Position age and
+static report age are independent. VDO updates the own vessel separately.
+
 See the [native C++ library guide](docs/native.md) for offline parsing, CMake targets and licensing status.
