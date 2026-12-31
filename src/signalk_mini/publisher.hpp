@@ -151,8 +151,8 @@ public:
                 flush(sink, frame);
                 const auto& table = store_.model().ais.targets;
                 if (slot != UINT16_MAX) {
-                    if (slot < table.slots() && table.targets[slot].input_id == change.source_id)
-                        publish_ais_target(sink, frame, timestamp, source_label, slot, nullptr, change.ais_position);
+                    if (slot < table.slots())
+                        publish_ais_target(sink, frame, timestamp, source_label, slot, nullptr, &change);
                     continue;
                 }
                 for (size_t i = 0; i < table.slots(); ++i) {
@@ -470,12 +470,22 @@ private:
                             const char* timestamp,
                             const char* source_label,
                             size_t slot,
-                            const SignalKTypedModelView<Real>* current_view, bool position_pending = true) {
+                            const SignalKTypedModelView<Real>* current_view, const ModelChange* pending = nullptr) {
         const auto& target = store_.model().ais.targets.targets[slot];
         if (!target.occupied || (current_view && !current_view->ais_target_is_current(target)) ||
             !target.mmsi.valid || !is_vessel_mmsi(target.mmsi.value)) return true;
 
-        if (target.input_id) source_label = label_for_source(target.input_id);
+        // A static message can arrive from another receiver while a
+        // position is queued. Publish each part under its own origin.
+        const SourceId position_source = target.position_input_id ? target.position_input_id : target.input_id;
+        const SourceId identity_source = target.name_input_id ? target.name_input_id : target.input_id;
+        const bool identity = !pending || pending->source_id == identity_source;
+        const bool live = !target.stale &&
+            (!current_view || current_view->timestamp_current(target.last_position_update_us)) &&
+            (!pending || (pending->ais_position && pending->source_id == position_source));
+        if (!identity && !live) return true;
+        const SourceId first_source = identity ? identity_source : position_source;
+        if (first_source) source_label = label_for_source(first_source);
         char mmsi[10];
         if (!format_mmsi(mmsi, sizeof(mmsi), target.mmsi.value)) return true;
         char target_context[64];
@@ -487,14 +497,19 @@ private:
         }
 
         auto add = [&](const char* path, auto&& write) { return add_or_split(sink, frame, path, write); };
-        if (!add("", [&](SignalKJsonStreamWriter& out) {
+        if (identity && !add("", [&](SignalKJsonStreamWriter& out) {
                 if (!out.append_char('{')) return false;
                 if (target.vessel_name[0] &&
                     (!out.append_raw("\"name\":") || !out.append_quoted(target.vessel_name) || !out.append_char(','))) return false;
                 return out.append_raw("\"mmsi\":") && out.append_quoted(mmsi) && out.append_char('}');
             })) return false;
-        const bool live = !target.stale && (current_view ? current_view->timestamp_current(target.last_position_update_us)
-                                                         : position_pending);
+        if (identity && live && position_source != identity_source) {
+            if (!flush(sink, frame)) return false;
+            if (!frame.begin(target_context, timestamp, label_for_source(position_source))) {
+                ++dropped_publish_count_;
+                return true;
+            }
+        }
         if (live && target.latitude_deg.valid && target.longitude_deg.valid &&
             !add("navigation.position", [&](SignalKJsonStreamWriter& out) {
                 return out.append_raw("{\"latitude\":") && out.append_real(target.latitude_deg.value) &&

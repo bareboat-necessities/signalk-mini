@@ -58,6 +58,8 @@ struct TrackedTargetData {
 template<typename Real = float>
 struct AisTargetData {
     uint8_t input_id = 0;
+    uint8_t position_input_id = 0;
+    uint8_t name_input_id = 0;
     Setting<SensorSource> source;
     bool occupied = false;
     Stamped<int32_t> mmsi;
@@ -166,6 +168,7 @@ struct AisTargetTableData {
 
 template<typename Real = float>
 struct AisOwnVesselData : AisMessageHeaderData<Real> {
+    uint8_t position_input_id = 0;
     bool valid = false;
     Stamped<int32_t> navigation_status;
     Stamped<Coordinate> latitude_deg;
@@ -579,7 +582,11 @@ bool ais_clear_target(AisTargetTableData<Real, MaxTargets>& table, int32_t mmsi,
 
 template<typename Real, size_t MaxTargets>
 void ais_clear_targets(AisTargetTableData<Real, MaxTargets>& table) {
+    const auto observer = table.observer;
+    auto* context = table.context;
     table = AisTargetTableData<Real, MaxTargets>{};
+    table.observer = observer;
+    table.context = context;
 }
 
 template<typename Real, size_t MaxTargets>

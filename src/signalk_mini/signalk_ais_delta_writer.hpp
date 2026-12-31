@@ -43,16 +43,18 @@ public:
         return any || model.ais.targets.target_count.valid;
     }
 
-    bool write_own_vessel(const ship_data_model::DataModel<Real>& model, JsonObject object) const {
+    bool write_own_vessel(const ship_data_model::DataModel<Real>& model, JsonObject object, bool navigation = true) const {
         const auto& t = model.ais.own_vessel;
         if (!t.valid) return false;
         set(object, "messageType", t.message_type);
         set(object, "mmsi", t.mmsi);
-        set(object, "navigationStatus", t.navigation_status);
-        set_position(object, t.latitude_deg, t.longitude_deg);
-        set_mps(object, "speedOverGround", t.speed_over_ground_kn);
-        set_rad(object, "courseOverGroundTrue", t.course_over_ground_deg);
-        set_rad(object, "headingTrue", t.true_heading_deg);
+        if (navigation) {
+            set(object, "navigationStatus", t.navigation_status);
+            set_position(object, t.latitude_deg, t.longitude_deg);
+            set_mps(object, "speedOverGround", t.speed_over_ground_kn);
+            set_rad(object, "courseOverGroundTrue", t.course_over_ground_deg);
+            set_rad(object, "headingTrue", t.true_heading_deg);
+        }
         set(object, "shipType", t.ship_type);
         set(object, "imoNumber", t.imo_number);
         set_text(object, "name", t.vessel_name);

@@ -33,6 +33,8 @@ public:
         if (out.last_update_us == 0 && !store_.has_value(field)) return false;
         if (!is_current(out)) return false;
         out.source_id = source_for(field, out);
+        if (field == ModelField::AisOwnVesselObject)
+            out.include_ais_navigation = timestamp_current(model().ais.own_vessel.last_position_update_us);
         return true;
     }
 

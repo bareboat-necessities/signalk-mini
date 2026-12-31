@@ -536,7 +536,8 @@ private:
                                            const char* path,
                                            const SignalKTypedModelView<Real>& view,
                                            const char* timestamp) const {
-        const SourceId source_id = target.input_id ? target.input_id : view.current_value_source(ModelField::AisTargetsObject);
+        const SourceId source_id = target.position_input_id ? target.position_input_id :
+            (target.input_id ? target.input_id : view.current_value_source(ModelField::AisTargetsObject));
         char source_key[24];
         if (!view.source_key(source_id, source_key, sizeof(source_key))) return SignalKModelWriteResult::WriteFailed;
         if (!path || path[0] == '\0') {
@@ -606,7 +607,9 @@ private:
             if (key_len <= 0 || static_cast<size_t>(key_len) >= sizeof(vessel_key)) return false;
             if (strcmp(vessel_key, view.vessel_key()) == 0) continue;
             if (!out.append_char(',') || !out.append_quoted(vessel_key) || !out.append_char(':')) return false;
-            if (!view.source_key(target.input_id ? target.input_id : source_id, source_key, sizeof(source_key))) return false;
+            const auto navigation_source = target.position_input_id ? target.position_input_id :
+                (target.input_id ? target.input_id : source_id);
+            if (!view.source_key(navigation_source, source_key, sizeof(source_key))) return false;
             if (!write_ais_vessel(out, target, source_key, timestamp, !target.stale && view.timestamp_current(target.last_position_update_us))) return false;
         }
         return true;
