@@ -1,8 +1,12 @@
 # Receive-only Signal K
 
 Enable `SIGNALK_MINI_CLIENT=ON` for the optional `SignalKMini::client` target.
-It needs ArduinoJson 7 and a pkg-config visible libcurl 8.14 or newer with
-WebSockets enabled. For installed use, request the `client` component. A
+It needs ArduinoJson 7 and libcurl **8.14 or newer** built with WebSockets
+and asynchronous DNS. The earlier 7.86 minimum used by some consumers
+does not meet Mini's requirement. Debian uses pkg-config. Windows uses
+CMake's `CURL::libcurl` target and the vcpkg `curl[websockets]` feature.
+The client checks the loaded runtime before connecting. The offline SDK
+does not discover or link libcurl. For installed use, request the `client` component. A
 native process can keep `SIGNALK_MINI_DAEMON=OFF`. The client sends HTTP
 GETs, a WebSocket upgrade and subscriptions. It has no equipment command or
 delta transmit API.
@@ -27,10 +31,16 @@ client.poll();
 
 Keep the owner objects alive and call curl_global_cleanup after destroying
 all clients. Use the [snapshot handoff](navigation.md) with monotonic
-microseconds from std::chrono::steady_clock. Connection setup runs on the
-I/O thread with a five-second timeout per request. Poll frequently for
-nonblocking data and retries. A failed session repeats discovery, initial
-state and subscription after `retry_us`. Inspect `failures()` for connection
+microseconds from std::chrono::steady_clock. Call `poll()` frequently from the
+owner thread. Each tick advances libcurl multi without waiting for discovery,
+REST or the WebSocket upgrade. A completed REST response is decoded on that
+thread. The default limit is 4 MiB per message and at most 32 WebSocket
+reads per tick. There is no background writer. Each setup request has a
+five-second timeout. Retry delay defaults to one second and is clamped to
+10 ms through 60 s. Reconnection drops partial messages, repeats discovery
+and REST and subscribes once on a fresh socket. Call `client.cancel()` on
+the owner thread to stop permanently, including during setup. Destruction
+also cancels. Keep the input and store alive until then. Inspect `failures()` for connection
 failures and `input.rejected()` for rejected values.
 
 Discovery reads the Signal K v1 endpoints at the configured URL. It requires
@@ -53,7 +63,49 @@ its age. Synchronize both clocks. Use `initial` and `delta` directly with
 explicit monotonic and UTC clocks for offline replay.
 
 Reserve a disjoint ID range per endpoint, here 200 through 223. IDs remain
-assigned to the reported source label for the lifetime of the decoder.
+assigned to the reported `$source` for the lifetime of the decoder. Without
+it, the identity uses the label and optional `source.src` device identifier.
+Identities longer than 127 bytes and excess sources are rejected.
 Keep them distinct from locally configured connector IDs. Use
 `input.label(id)` to inspect the origin. Remote fields participate in native
 selection but are excluded from publisher queues and server snapshots.
+
+## Received measurements
+
+Self measurements include `navigation.magneticVariation`, `magneticDeviation`,
+`rateOfTurn`, `attitude` (roll and pitch) and `verticalSpeed`, plus numeric
+`navigation.gnss` fields `methodQuality`, `fixType`, `horizontalDilution`,
+`horizontalAccuracy` and `satellites`. Angular values are radians on the wire.
+Own rate of turn becomes degrees per second. Relative wind uses
+`environment.wind.angleApparent` and `angleTrueWater`. The geographic paths
+are `directionTrue` and `directionMagnetic`. Speeds use `speedApparent`
+and `speedTrue`. See [measurement units and validity](navigation.md).
+
+## Other vessels
+
+Traffic is keyed by a nine-digit MMSI in `vessels.urn:mrn:imo:mmsi:...`.
+The resolved self context, self MMSI and local AIS own-vessel MMSI are
+excluded. Both initial REST leaves and deltas update the existing target
+table. A missing field supplies no observation. A null clears only a field
+owned by that source. Older UTC updates to that field are rejected, even
+after a null. Untimed deltas follow arrival order. Position, dynamic and
+static receipt clocks are independent. Static data cannot refresh a fix.
+Remote motion is suppressed in REST and outgoing deltas even when a local
+report supplied the target's coordinates.
+
+| Path | Stored value |
+|---|---|
+| name, communication.callsignVhf, navigation.destination.commonName | Bounded vessel name, callsign and destination. Empty means unavailable |
+| navigation.position | Latitude and longitude in degrees |
+| navigation.speedOverGround | m/s to knots |
+| navigation.courseOverGroundTrue, navigation.headingTrue | Radians to degrees |
+| navigation.rateOfTurn | Radians/s to **degrees/minute** for AIS |
+| navigation.state, navigation.status | AIS numeric status or recognized state text such as `moored` and `at anchor` |
+| design.length.overall, design.beam | Overall length and beam in metres. Also accepts a length object with `overall` |
+| design.aisShipType | Numeric ship type or an object containing `id` |
+| sensors.ais.class, ais.class | A or B. Check `class_known` |
+| sensors.ais.type, ais.type | `vessel`, `AtoN`, `SAR` or `baseStation`. Check `special_known` |
+
+Other paths, unrecognized classifications, unavailable codes and malformed
+coordinates supply no inferred values. The client does not derive antenna
+offsets, draft or other dimensions from length or beam.
