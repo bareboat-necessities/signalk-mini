@@ -24,7 +24,7 @@ root=$stage/deb
 docs=$root/usr/share/doc/signalk-mini
 mkdir -p "$root"/{DEBIAN,etc/signalk-mini,usr/bin,usr/lib/systemd/system} "$docs" "$stage/$name"
 install -s build-release/signalk-mini "$stage/$name/signalk-mini"
-cp packaging/README.txt docs/native.md examples/linux/signalk-mini.conf "$stage/$name/"
+cp LICENSE packaging/README.txt docs/native.md examples/linux/signalk-mini.conf "$stage/$name/"
 cp "$JSON_SOURCE/LICENSE.txt" "$stage/$name/ArduinoJson.txt"
 for package in libevent-2.1-7t64 libconfig11; do
     cp "/usr/share/doc/$package/copyright" "$stage/$name/$package.txt"
@@ -32,6 +32,7 @@ done
 tar -C "$stage" -czf "dist/$name.tar.gz" "$name"
 cp "$stage/$name/signalk-mini" "$root/usr/bin/"
 cp "$stage/$name/"{*.txt,*.md,*.conf} "$docs/"
+cp LICENSE "$docs/copyright"
 cp examples/linux/signalk-mini.conf "$root/etc/signalk-mini/"
 cp packaging/signalk-mini.service "$root/usr/lib/systemd/system/"
 echo /etc/signalk-mini/signalk-mini.conf > "$root/DEBIAN/conffiles"

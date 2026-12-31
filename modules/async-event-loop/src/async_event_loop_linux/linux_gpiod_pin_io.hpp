@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Mikhail Grushinskiy
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 #if defined(__linux__) && defined(ASYNC_EVENT_LOOP_ENABLE_LINUX_GPIOD_PIN_IO)

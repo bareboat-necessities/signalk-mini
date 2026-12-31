@@ -34,6 +34,7 @@ def assemble(source, output, version, commit):
             print(name, path.stat().st_size, digest)
             shutil.copyfile(path, output / name)
     (output / "REVISION").write_text(commit + "\n")
+    shutil.copyfile(Path(__file__).resolve().parents[1] / "LICENSE", output / "LICENSE")
 
 
 if __name__ == "__main__":

@@ -30,6 +30,8 @@ class Assembly(unittest.TestCase):
         self.run_assembly()
         self.assertEqual(len((self.output / "SHA256SUMS").read_text().splitlines()), 10)
         self.assertEqual((self.output / "REVISION").read_text().strip(), "commit")
+        license_path = Path(__file__).resolve().parents[1] / "LICENSE"
+        self.assertEqual((self.output / "LICENSE").read_bytes(), license_path.read_bytes())
 
     def test_missing(self):
         self.payload.unlink()

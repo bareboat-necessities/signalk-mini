@@ -15,4 +15,5 @@ Serial devices can use COM3 or COM10. Use Ctrl+C for a graceful stop.
 Without --config the Windows daemon reads or creates
 %APPDATA%\.signalk-mini\signalk-mini.conf.
 
-See the included native.md for the outstanding redistribution question.
+Signal K Mini is licensed under the MIT License. See native.md for
+third-party licensing information.

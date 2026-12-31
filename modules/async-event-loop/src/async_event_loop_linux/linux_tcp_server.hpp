@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Mikhail Grushinskiy
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 #include "async_event_loop/native_socket.hpp"
