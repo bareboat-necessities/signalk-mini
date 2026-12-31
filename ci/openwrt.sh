@@ -38,7 +38,7 @@ if [[ ${2:-all} != build ]]; then
     package=$work/sdk/package/signalk-mini
     cp -r packaging/openwrt "$package"
     mkdir "$package/source"
-    cp -r CMakeLists.txt cmake linux modules src examples docs "$package/source/"
+    cp -r LICENSE CMakeLists.txt cmake linux modules src examples docs "$package/source/"
     unpack https://codeload.github.com/bblanchon/ArduinoJson/tar.gz/refs/tags/v7.4.3 \
         a2a8a277fc3cd0404499199bf1468682ea3688f354be0eaf6af8648366911257 "$package/source/ArduinoJson"
     event=openwrt/4f7e6e554be2aef6a55be36f9f954d56705eb2ee/package/libs/libevent2

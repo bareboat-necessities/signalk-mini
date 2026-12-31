@@ -62,6 +62,7 @@ if(SIGNALK_MINI_TRANSPORT OR SIGNALK_MINI_CLIENT)
 endif()
 
 set(package_dir "${CMAKE_INSTALL_LIBDIR}/cmake/SignalKMini")
+install(FILES LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 function(mini_component name source group)
   add_library(signalk_mini_${name} INTERFACE)
   add_library(SignalKMini::${name} ALIAS signalk_mini_${name})

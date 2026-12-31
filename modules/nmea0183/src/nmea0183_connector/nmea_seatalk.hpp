@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Mikhail Grushinskiy
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 // Included inside Nmea0183RxConnector private section.

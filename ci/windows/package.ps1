@@ -13,7 +13,7 @@ cmake --preset release "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scri
 cmake --build build-release -j 3
 cmake --install build-release --prefix $stage --component Runtime
 New-Item -ItemType Directory -Force $stage, dist | Out-Null
-Copy-Item build-release/signalk-mini.exe, build-release/*.dll, examples/linux/signalk-mini.conf, packaging/README.txt, docs/native.md $stage
+Copy-Item build-release/signalk-mini.exe, build-release/*.dll, examples/linux/signalk-mini.conf, LICENSE, packaging/README.txt, docs/native.md $stage
 Copy-Item build-release/_deps/arduinojson-src/LICENSE.txt "$stage/ArduinoJson.txt"
 foreach ($lib in "libevent","libconfig") {
     Copy-Item "$prefix/share/$lib/copyright" "$stage/$lib.txt"

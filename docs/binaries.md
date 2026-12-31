@@ -4,9 +4,10 @@ Open [Actions](https://github.com/bareboat-necessities/signalk-mini/actions)
 and select a successful run at the desired commit. Download the matching
 artifact from its summary while signed in. Unzip the Actions wrapper first.
 Use `sha256sum -c NAME.sha256` or compare `Get-FileHash NAME` with the
-sidecar. Workflow artifacts expire. [Releases](https://github.com/bareboat-necessities/signalk-mini/releases)
-will contain verified assets only after the maintainer resolves the
-[redistribution question](native.md#source-and-licensing).
+sidecar. Workflow artifacts expire. Check for published builds on the
+[Releases](https://github.com/bareboat-necessities/signalk-mini/releases) page.
+See [source and licensing](native.md#source-and-licensing) for the MIT
+license and third-party terms.
 
 The example exposes unauthenticated TCP 20223, HTTP/WebSocket 3001 and UDP
 10110 on all interfaces. Set a vessel identity, restrict the bind addresses
@@ -89,8 +90,8 @@ Dispatch Release for a full dry run. A vVERSION tag calls the same
 workflows once. Assembly checks all ten files, sizes and SHA-256 against
 the current run and records the revision. Publication requires a protected
 tag matching library.properties on main history and the repository
-variable REDISTRIBUTION_APPROVED set to true. Leave it unset pending
-maintainer confirmation for the local modules and bundled runtimes.
+variable REDISTRIBUTION_APPROVED set to true. Leave it unset until the
+maintainer confirms redistribution terms for bundled dependencies and runtimes.
 Only publication gets write permission. PR runs never publish.
 
 To measure one event, run `python3 ci/timings.py RUN_ID ...` with all

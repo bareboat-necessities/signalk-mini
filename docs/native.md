@@ -50,16 +50,17 @@ Set `FETCHCONTENT_SOURCE_DIR_ARDUINOJSON` to a local checkout for offline JSON b
 
 ## Source and licensing
 
+Signal K Mini and the six local modules under `modules/` are licensed
+under the [MIT License](https://github.com/bareboat-necessities/signalk-mini/blob/main/LICENSE).
+
 The initial submodule manifest at 791cff8 identifies Bareboat Necessities'
 pypilot-data-model, pypilot-nmea0183-connector and pypilot-event-loop.
 Their copied sources entered this tree at b9b3b83 and have local changes.
 SeaTalk, UBX and GPSD entered this tree at cfb9d96, cd70a37 and f35cfe3.
+
 ArduinoJson is MIT licensed, libevent uses BSD-style terms and libconfig
 uses LGPL terms. Retain the upstream notices and check the exact versions
-distributed with an application. No repository-wide license or separate
-license grants for these six local modules were found in this checkout.
-The maintainer needs to confirm redistribution terms before downstream
-distribution. Installing this package does not establish a license.
+distributed with an application.
 
 See [navigation selection](navigation.md) and the optional [receive-only Signal K client](signalk-client.md).
 

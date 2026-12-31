@@ -403,4 +403,10 @@ expiry and eviction callbacks. Avoid reentry. Call
 with monotonic cutoffs appropriate to the application. Position age and
 static report age are independent. VDO updates the own vessel separately.
 
-See the [native C++ library guide](docs/native.md) for offline parsing, CMake targets and licensing status.
+See the [native C++ library guide](docs/native.md) for offline parsing and CMake targets.
+
+## License
+
+Signal K Mini and its local modules are licensed under the [MIT License](LICENSE).
+
+Copyright (c) 2026 Mikhail Grushinskiy

@@ -4,7 +4,8 @@ PKG_NAME:=signalk-mini
 PKG_VERSION:=0.1.0
 PKG_RELEASE:=1
 PKG_BUILD_PARALLEL:=1
-PKG_LICENSE:=UNKNOWN
+PKG_LICENSE:=MIT
+PKG_LICENSE_FILES:=LICENSE
 PKG_BUILD_DEPENDS:=libconfig libevent2
 
 include $(INCLUDE_DIR)/package.mk
@@ -40,7 +41,7 @@ define Package/signalk-mini/install
 	$(INSTALL_BIN) ./signalk-mini.init $(1)/etc/init.d/signalk-mini
 	$(INSTALL_CONF) ./source/examples/linux/signalk-mini.conf $(1)/etc/signalk-mini/
 	$(INSTALL_DATA) ./source/ArduinoJson/LICENSE.txt $(1)/usr/share/doc/signalk-mini/ArduinoJson.txt
-	$(INSTALL_DATA) ./source/docs/native.md $(1)/usr/share/doc/signalk-mini/
+	$(INSTALL_DATA) ./source/LICENSE ./source/docs/native.md $(1)/usr/share/doc/signalk-mini/
 endef
 
 $(eval $(call BuildPackage,signalk-mini))
