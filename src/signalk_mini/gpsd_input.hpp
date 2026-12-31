@@ -25,23 +25,33 @@ public:
                      SourceId source_id,
                      uint64_t now_us,
                      ship_data_model::SensorSource source = ship_data_model::SensorSource::gpsd) {
-        const gpsd::UpdateKind updates = client_.accept_octets(bytes, length, store_.model(), now_us, source);
-        if (gpsd::has_update(updates, gpsd::UpdateKind::Sky)) {
-            auto& model = store_.model();
-            auto& fix = model.gnss.fix;
-            const auto& sky = model.gnss.sky_view;
-            const auto& dop = model.gnss.dop_active_satellites;
-            if (sky.satellites_used.valid && sky.satellites_used.last_update_us == now_us) {
-                fix.source.value = source;
-                fix.satellites_used.set(sky.satellites_used.value, now_us);
+        if (!bytes) return false;
+        bool any = false;
+        while (length) {
+            const auto before = store_.model().gnss.fix;
+            const auto accuracy = store_.model().gnss.fix_accuracy;
+            size_t n = 0;
+            while (n < length && bytes[n++] != '\n') {}
+            const auto updates = client_.accept_octets(bytes, n, store_.model(), now_us, source);
+            bytes += n;
+            length -= n;
+            if (gpsd::has_update(updates, gpsd::UpdateKind::Sky)) {
+                auto& model = store_.model();
+                auto& fix = model.gnss.fix;
+                const auto& used = model.gnss.sky_view.satellites_used;
+                const auto& hdop = model.gnss.dop_active_satellites.hdop;
+                if (used.valid && used.last_update_us == now_us) fix.satellites_used.set(used.value, now_us);
+                if (hdop.valid && hdop.last_update_us == now_us) fix.hdop.set(hdop.value, now_us);
             }
-            if (dop.hdop.valid && dop.hdop.last_update_us == now_us) {
-                fix.source.value = source;
-                fix.hdop.set(dop.hdop.value, now_us);
+            if (updates == gpsd::UpdateKind::None) continue;
+            if (!store_.commit_fix(before, source_id, now_us)) {
+                store_.model().gnss.fix_accuracy = accuracy;
+                continue;
             }
+            mark_changes(updates, source_id, now_us);
+            any = true;
         }
-        mark_changes(updates, source_id, now_us);
-        return updates != gpsd::UpdateKind::None;
+        return any;
     }
 
     void on_connected() { client_.on_connected(); }
@@ -63,23 +73,7 @@ private:
     }
 
     void mark_fix(SourceId source_id, uint64_t now_us) {
-        const auto& fix = store_.model().gnss.fix;
         const auto& accuracy = store_.model().gnss.fix_accuracy;
-        mark_if_updated(fix.fix_lat_deg, ModelField::GnssFixLatDeg, source_id, now_us);
-        mark_if_updated(fix.fix_lon_deg, ModelField::GnssFixLonDeg, source_id, now_us);
-        mark_if_updated(fix.speed_kn, ModelField::GnssSpeedKn, source_id, now_us);
-        mark_if_updated(fix.track_deg, ModelField::GnssTrackDeg, source_id, now_us);
-        mark_if_updated(fix.vertical_speed_m_s, ModelField::GnssVerticalSpeedMs, source_id, now_us);
-        mark_if_updated(fix.timestamp_s, ModelField::GnssTimestampS, source_id, now_us);
-        mark_if_updated(fix.date_day, ModelField::GnssDateDay, source_id, now_us);
-        mark_if_updated(fix.date_month, ModelField::GnssDateMonth, source_id, now_us);
-        mark_if_updated(fix.date_year, ModelField::GnssDateYear, source_id, now_us);
-        mark_if_updated(fix.fix_quality, ModelField::GnssFixQuality, source_id, now_us);
-        mark_if_updated(fix.fix_type, ModelField::GnssFixType, source_id, now_us);
-        mark_if_updated(fix.fix_valid, ModelField::GnssFixValid, source_id, now_us);
-        mark_if_updated(fix.fix_alt_msl_m, ModelField::GnssFixAltitudeMslM, source_id, now_us);
-        mark_if_updated(fix.fix_alt_hae_m, ModelField::GnssFixAltitudeHaeM, source_id, now_us);
-        mark_if_updated(fix.geoidal_separation_m, ModelField::GnssGeoidalSeparationM, source_id, now_us);
         mark_if_updated(accuracy.horizontal_accuracy_m, ModelField::GnssFixAccuracyHorizontalM, source_id, now_us);
         mark_if_updated(accuracy.vertical_accuracy_m, ModelField::GnssFixAccuracyVerticalM, source_id, now_us);
         mark_if_updated(accuracy.speed_accuracy_m_s, ModelField::GnssFixAccuracySpeedMs, source_id, now_us);
@@ -102,10 +96,7 @@ private:
     }
 
     void mark_sky(SourceId source_id, uint64_t now_us) {
-        const auto& fix = store_.model().gnss.fix;
         const auto& sky = store_.model().gnss.sky_view;
-        mark_if_updated(fix.satellites_used, ModelField::GnssSatellitesUsed, source_id, now_us);
-        mark_if_updated(fix.hdop, ModelField::GnssHdop, source_id, now_us);
         mark_if_updated(sky.satellites_in_view, ModelField::GnssSatellitesInView, source_id, now_us);
         if (sky.last_update_us == now_us && sky.observation_count > 0) {
             mark(ModelField::GnssSatellitePrn0, source_id, now_us);

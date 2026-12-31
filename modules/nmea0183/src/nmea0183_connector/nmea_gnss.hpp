@@ -15,6 +15,7 @@ bool gnss_mode_has_fix(NmeaSpan mode) {
 
 template<typename Fix>
 void update_gnss_hae_altitude(Fix& fix, uint64_t now_us) {
+    if (fix.fix_alt_msl_m.last_update_us != now_us || fix.geoidal_separation_m.last_update_us != now_us) return;
     if (!fix.fix_alt_msl_m.valid || !fix.geoidal_separation_m.valid) return;
     fix.fix_alt_hae_m.set(static_cast<Real>(fix.fix_alt_msl_m.value + fix.geoidal_separation_m.value), now_us);
 }
@@ -109,19 +110,58 @@ bool apply_gfa(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship
     return true;
 }
 
+template<typename Fix>
+bool apply_coordinates(const NmeaSentence& sentence, int i, Fix& fix, uint64_t now_us) {
+    double lat, lon;
+    const char ns = sentence.field(i+1)[0], ew = sentence.field(i+3)[0];
+    if ((ns != 'N' && ns != 'S') || (ew != 'E' && ew != 'W') ||
+        !parse_lat_lon(sentence.field(i), sentence.field(i+1), lat) ||
+        !parse_lat_lon(sentence.field(i+2), sentence.field(i+3), lon)) {
+        last_error_ = "incomplete position";
+        return false;
+    }
+    fix.fix_lat_deg.set(lat, now_us);
+    fix.fix_lon_deg.set(lon, now_us);
+    fix.fix_valid.set(true, now_us);
+    return true;
+}
+
+template<typename Fix>
+bool apply_position(const NmeaSentence& sentence, int start, bool valid, Fix& fix,
+                    uint64_t now_us, ship_data_model::SensorSource source) {
+    const auto time = sentence.field(start == 0 ? 4 : 0);
+    double seconds = 0;
+    if (!time.empty() && !parse_utc_time_of_day_s(time, seconds)) return false;
+    int year = 0, month = 0, day = 0;
+    if (start == 2 && !sentence.field(8).empty()) {
+        const auto date = sentence.field(8);
+        if (date.length != 6) return false;
+        for (int i = 0; i < 6; ++i) if (date[i] < '0' || date[i] > '9') return false;
+        auto pair = [&](int i) { return (date[i] - '0') * 10 + date[i+1] - '0'; };
+        year = pair(4) + (pair(4) >= 70 ? 1900 : 2000);
+        month = pair(2);
+        day = pair(0);
+        if (!ship_data_model::valid_date(year, month, day)) return false;
+    }
+    if (valid && !apply_coordinates(sentence, start, fix, now_us)) return false;
+    if (!valid) fix.lose_fix(now_us);
+    if (!time.empty()) fix.set_time(seconds, now_us, year, month, day);
+    copy_gnss_talker_id(fix.talker_id, sizeof(fix.talker_id), sentence);
+    set_source(fix.source, source);
+    fix.last_update_us = now_us;
+    return true;
+}
+
 template<typename Model>
 bool apply_gga(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship_data_model::SensorSource source) {
-    if (sentence.field_count < 9 || sentence.field(5)[0] == '0') { last_error_ = "invalid GGA"; return false; }
-    float value = 0.0f; int32_t integer_value = 0;
-    copy_gnss_talker_id(model.gnss.fix.talker_id, sizeof(model.gnss.fix.talker_id), sentence);
-    if (parse_utc_time_of_day_s(sentence.field(0), value)) model.gnss.fix.timestamp_s.set(static_cast<Real>(value), now_us);
-    double coord_deg = 0.0;
-    if (parse_lat_lon(sentence.field(1), sentence.field(2), coord_deg)) model.gnss.fix.fix_lat_deg.set(coord_deg, now_us);
-    if (parse_lat_lon(sentence.field(3), sentence.field(4), coord_deg)) model.gnss.fix.fix_lon_deg.set(coord_deg, now_us);
-    if (parse_int32(sentence.field(5), integer_value)) {
-        model.gnss.fix.fix_quality.set(integer_value, now_us);
-        model.gnss.fix.fix_valid.set(integer_value > 0, now_us);
+    const auto quality = sentence.field(5);
+    if (sentence.field_count < 9 || quality.length != 1 || quality[0] < '0' || quality[0] > '8') {
+        last_error_ = "invalid GGA"; return false;
     }
+    if (!apply_position(sentence, 1, quality[0] != '0', model.gnss.fix, now_us, source)) return false;
+    if (quality[0] == '0') return true;
+    model.gnss.fix.fix_quality.set(quality[0] - '0', now_us);
+    float value = 0; int32_t integer_value = 0;
     if (parse_int32(sentence.field(6), integer_value)) model.gnss.fix.satellites_used.set(integer_value, now_us);
     if (parse_real(sentence.field(7), value)) model.gnss.fix.hdop.set(static_cast<Real>(value), now_us);
     if (parse_real(sentence.field(8), value)) model.gnss.fix.fix_alt_msl_m.set(static_cast<Real>(value), now_us);
@@ -147,13 +187,12 @@ bool apply_glc(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship
 
 template<typename Model>
 bool apply_gll(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship_data_model::SensorSource source) {
-    if (sentence.field_count < 6 || sentence.field(5)[0] != 'A') { last_error_ = "bad GLL"; return false; }
-    float value = 0.0f;
-    copy_gnss_talker_id(model.gnss.fix.talker_id, sizeof(model.gnss.fix.talker_id), sentence);
-    double coord_deg = 0.0;
-    if (parse_lat_lon(sentence.field(0), sentence.field(1), coord_deg)) model.gnss.fix.fix_lat_deg.set(coord_deg, now_us);
-    if (parse_lat_lon(sentence.field(2), sentence.field(3), coord_deg)) model.gnss.fix.fix_lon_deg.set(coord_deg, now_us);
-    if (parse_utc_time_of_day_s(sentence.field(4), value)) model.gnss.fix.timestamp_s.set(static_cast<Real>(value), now_us);
+    const auto status = sentence.field(5);
+    if (sentence.field_count < 6 || status.length != 1 || (status[0] != 'A' && status[0] != 'V')) {
+        last_error_ = "invalid GLL"; return false;
+    }
+    if (!apply_position(sentence, 0, status[0] == 'A', model.gnss.fix, now_us, source)) return false;
+    if (status[0] == 'V') return true;
     if (sentence.field_count > 6) model.gnss.fix.mode_indicator = sentence.field(6)[0];
     model.gnss.fix.fix_valid.set(true, now_us);
     set_source(model.gnss.fix.source, source); model.gnss.fix.last_update_us = now_us;
@@ -162,13 +201,9 @@ bool apply_gll(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship
 
 template<typename Model>
 bool apply_gns(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship_data_model::SensorSource source) {
-    if (sentence.field_count < 12) { last_error_ = "short GNS"; return false; }
-    float value = 0.0f; int32_t integer_value = 0;
-    copy_gnss_talker_id(model.gnss.fix.talker_id, sizeof(model.gnss.fix.talker_id), sentence);
-    if (parse_utc_time_of_day_s(sentence.field(0), value)) model.gnss.fix.timestamp_s.set(static_cast<Real>(value), now_us);
-    double coord_deg = 0.0;
-    if (parse_lat_lon(sentence.field(1), sentence.field(2), coord_deg)) model.gnss.fix.fix_lat_deg.set(coord_deg, now_us);
-    if (parse_lat_lon(sentence.field(3), sentence.field(4), coord_deg)) model.gnss.fix.fix_lon_deg.set(coord_deg, now_us);
+    if (sentence.field_count < 12 || sentence.field(5).empty()) { last_error_ = "short GNS"; return false; }
+    float value = 0; int32_t integer_value = 0;
+    if (!apply_position(sentence, 1, gnss_mode_has_fix(sentence.field(5)), model.gnss.fix, now_us, source)) return false;
     nmea_copy_span(model.gnss.fix.fix_mode_indicator, sizeof(model.gnss.fix.fix_mode_indicator), sentence.field(5));
     const bool has_fix = gnss_mode_has_fix(sentence.field(5));
     model.gnss.fix.fix_quality.set(has_fix ? 1 : 0, now_us);
@@ -208,7 +243,7 @@ bool apply_gsa(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship
     if (parse_int32(sentence.field(1), integer_value)) {
         model.gnss.dop_active_satellites.fix_mode.set(integer_value, now_us);
         model.gnss.fix.fix_type.set(integer_value, now_us);
-        model.gnss.fix.fix_valid.set(integer_value > 1, now_us);
+        if (integer_value == 1) model.gnss.fix.lose_fix(now_us);
     }
     for (uint8_t index = 0; index < 12; ++index) if (parse_int32(sentence.field(static_cast<uint8_t>(2 + index)), integer_value)) model.gnss.dop_active_satellites.satellite_prn[index].set(integer_value, now_us);
     if (parse_real(sentence.field(14), value)) model.gnss.dop_active_satellites.pdop.set(static_cast<Real>(value), now_us);
@@ -370,10 +405,11 @@ template<typename Model>
 bool apply_rma(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship_data_model::SensorSource source) {
     if (sentence.field_count < 11 || sentence.field(0)[0] != 'A') { last_error_ = "bad RMA"; return false; }
     float v = 0.0f;
-    copy_gnss_talker_id(model.gnss.fix.talker_id, sizeof(model.gnss.fix.talker_id), sentence); model.nav.rma.status = sentence.field(0)[0];
-    double coord_deg = 0.0;
-    if (parse_lat_lon(sentence.field(1), sentence.field(2), coord_deg)) { model.nav.rma.latitude_deg.set(coord_deg, now_us); model.gnss.fix.fix_lat_deg.set(coord_deg, now_us); }
-    if (parse_lat_lon(sentence.field(3), sentence.field(4), coord_deg)) { model.nav.rma.longitude_deg.set(coord_deg, now_us); model.gnss.fix.fix_lon_deg.set(coord_deg, now_us); }
+    if (!apply_coordinates(sentence, 1, model.gnss.fix, now_us)) return false;
+    copy_gnss_talker_id(model.gnss.fix.talker_id, sizeof(model.gnss.fix.talker_id), sentence);
+    model.nav.rma.status = sentence.field(0)[0];
+    model.nav.rma.latitude_deg = model.gnss.fix.fix_lat_deg;
+    model.nav.rma.longitude_deg = model.gnss.fix.fix_lon_deg;
     if (parse_real(sentence.field(5), v)) model.nav.rma.time_difference_a_us.set(static_cast<Real>(v), now_us);
     if (parse_real(sentence.field(6), v)) model.nav.rma.time_difference_b_us.set(static_cast<Real>(v), now_us);
     if (parse_real(sentence.field(7), v)) { model.nav.rma.speed_kn.set(static_cast<Real>(v), now_us); model.gnss.fix.speed_kn.set(static_cast<Real>(v), now_us); }
@@ -386,15 +422,15 @@ bool apply_rma(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship
 
 template<typename Model>
 bool apply_rmc(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship_data_model::SensorSource source) {
-    if (sentence.field_count < 8 || sentence.field(1)[0] != 'A') { last_error_ = "invalid RMC"; return false; }
-    float v = 0.0f;
-    copy_gnss_talker_id(model.gnss.fix.talker_id, sizeof(model.gnss.fix.talker_id), sentence);
-    double coord_deg = 0.0;
-    if (parse_lat_lon(sentence.field(2), sentence.field(3), coord_deg)) model.gnss.fix.fix_lat_deg.set(coord_deg, now_us);
-    if (parse_lat_lon(sentence.field(4), sentence.field(5), coord_deg)) model.gnss.fix.fix_lon_deg.set(coord_deg, now_us);
+    const auto status = sentence.field(1);
+    if (sentence.field_count < 8 || status.length != 1 || (status[0] != 'A' && status[0] != 'V')) {
+        last_error_ = "invalid RMC"; return false;
+    }
+    if (!apply_position(sentence, 2, status[0] == 'A', model.gnss.fix, now_us, source)) return false;
+    if (status[0] == 'V') return true;
+    float v = 0;
     if (parse_real(sentence.field(6), v)) model.gnss.fix.speed_kn.set(static_cast<Real>(v), now_us);
     if (parse_real(sentence.field(7), v)) model.gnss.fix.track_deg.set(static_cast<Real>(wrap_360_deg(v)), now_us);
-    if (sentence.field_count >= 9 && parse_rmc_timestamp_s(sentence.field(0), sentence.field(8), v)) model.gnss.fix.timestamp_s.set(static_cast<Real>(v), now_us);
     if (sentence.field_count >= 11 && parse_east_west_signed(sentence.field(9), sentence.field(10), v)) model.gnss.fix.declination_deg.set(static_cast<Real>(v), now_us);
     if (sentence.field_count > 11) model.gnss.fix.mode_indicator = sentence.field(11)[0];
     if (sentence.field_count > 12) model.gnss.fix.navigational_status = sentence.field(12)[0];
@@ -417,14 +453,15 @@ bool apply_vtg(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship
 
 template<typename Model>
 bool apply_zda(const NmeaSentence& sentence, Model& model, uint64_t now_us, ship_data_model::SensorSource source) {
-    if (sentence.field_count < 6) { last_error_ = "short ZDA"; return false; }
-    float v = 0.0f; int32_t n = 0;
+    double seconds;
+    int32_t d, m, y, n;
+    if (sentence.field_count < 6 || !parse_utc_time_of_day_s(sentence.field(0), seconds) ||
+        !parse_int32(sentence.field(1), d) || !parse_int32(sentence.field(2), m) ||
+        !parse_int32(sentence.field(3), y) || !ship_data_model::valid_date(y, m, d)) {
+        last_error_ = "bad ZDA"; return false;
+    }
     copy_gnss_talker_id(model.gnss.fix.talker_id, sizeof(model.gnss.fix.talker_id), sentence);
-    if (!parse_utc_time_of_day_s(sentence.field(0), v)) { last_error_ = "bad ZDA"; return false; }
-    model.gnss.fix.timestamp_s.set(static_cast<Real>(v), now_us);
-    if (parse_int32(sentence.field(1), n)) model.gnss.fix.date_day.set(n, now_us);
-    if (parse_int32(sentence.field(2), n)) model.gnss.fix.date_month.set(n, now_us);
-    if (parse_int32(sentence.field(3), n)) model.gnss.fix.date_year.set(n, now_us);
+    model.gnss.fix.set_time(seconds, now_us, y, m, d);
     if (parse_int32(sentence.field(4), n)) model.gnss.fix.local_zone_hours.set(n, now_us);
     if (parse_int32(sentence.field(5), n)) model.gnss.fix.local_zone_minutes.set(n, now_us);
     set_source(model.gnss.fix.source, source); model.gnss.fix.last_update_us = now_us;

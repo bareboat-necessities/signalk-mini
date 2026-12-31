@@ -267,7 +267,9 @@ inline bool parse_lat_lon(NmeaSpan ddmm, NmeaSpan hemisphere, double& out_deg) {
     }
     double minutes = 0.0;
     if (!parse_real(NmeaSpan(ddmm.data + deg_digits, ddmm.length - deg_digits), minutes)) return false;
+    if (!(minutes >= 0 && minutes < 60) || hemisphere.length != 1) return false;
     out_deg = static_cast<double>(degrees) + minutes / 60.0;
+    if (out_deg > (deg_digits == 3 ? 180 : 90)) return false;
     if (h == 'S' || h == 'W') out_deg = -out_deg;
     else if (h != 'N' && h != 'E') return false;
     return true;
@@ -284,50 +286,18 @@ inline bool parse_knots(NmeaSpan value, NmeaSpan unit, float& out_kn) {
     return true;
 }
 
-inline bool parse_utc_time_of_day_s(NmeaSpan utc_time, float& out_s) {
-    if (utc_time.length < 6) return false;
-
-    const int hour = (utc_time[0] - '0') * 10 + (utc_time[1] - '0');
-    const int minute = (utc_time[2] - '0') * 10 + (utc_time[3] - '0');
-    const int second = (utc_time[4] - '0') * 10 + (utc_time[5] - '0');
-    if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 60) return false;
-
-    out_s = static_cast<float>(hour * 3600 + minute * 60 + second);
-    if (utc_time.length > 7 && utc_time[6] == '.') {
-        float fraction = 0.0f;
-        float scale = 0.1f;
-        for (uint8_t i = 7; i < utc_time.length; ++i) {
-            const char c = utc_time[i];
-            if (c < '0' || c > '9') break;
-            fraction += static_cast<float>(c - '0') * scale;
-            scale *= 0.1f;
-        }
-        out_s += fraction;
-    }
-    return true;
-}
-
-inline bool parse_rmc_timestamp_s(NmeaSpan utc_time, NmeaSpan date_ddmmyy, float& out_s) {
-    if (utc_time.length < 6 || date_ddmmyy.length < 6) return false;
-
-    const int hour = (utc_time[0] - '0') * 10 + (utc_time[1] - '0');
-    const int minute = (utc_time[2] - '0') * 10 + (utc_time[3] - '0');
-    const int second = (utc_time[4] - '0') * 10 + (utc_time[5] - '0');
-    const int day = (date_ddmmyy[0] - '0') * 10 + (date_ddmmyy[1] - '0');
-    const int month = (date_ddmmyy[2] - '0') * 10 + (date_ddmmyy[3] - '0');
-    const int yy = (date_ddmmyy[4] - '0') * 10 + (date_ddmmyy[5] - '0');
-    if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 60) return false;
-    if (day < 1 || day > 31 || month < 1 || month > 12) return false;
-
-    const int year = yy >= 70 ? 1900 + yy : 2000 + yy;
-    const int y = year - (month <= 2);
-    const int era = (y >= 0 ? y : y - 399) / 400;
-    const unsigned yoe = static_cast<unsigned>(y - era * 400);
-    const unsigned m = static_cast<unsigned>(month + (month > 2 ? -3 : 9));
-    const unsigned doy = (153 * m + 2) / 5 + static_cast<unsigned>(day) - 1;
-    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    const long days = era * 146097L + static_cast<long>(doe) - 719468L;
-    out_s = static_cast<float>(days * 86400L + hour * 3600 + minute * 60 + second);
+template<typename T>
+inline bool parse_utc_time_of_day_s(NmeaSpan utc, T& out) {
+    if (utc.length < 6 || (utc.length > 6 && (utc[6] != '.' || utc.length == 7))) return false;
+    for (size_t i = 0; i < utc.length; ++i)
+        if (i != 6 && (utc[i] < '0' || utc[i] > '9')) return false;
+    auto pair = [&](int i) { return (utc[i] - '0') * 10 + utc[i+1] - '0'; };
+    const int h = pair(0), m = pair(2), sec = pair(4);
+    if (h > 23 || m > 59 || sec > 60) return false;
+    double seconds = h * 3600 + m * 60 + sec;
+    double scale = 0.1;
+    for (size_t i = 7; i < utc.length; ++i, scale *= 0.1) seconds += (utc[i] - '0') * scale;
+    out = static_cast<T>(seconds);
     return true;
 }
 

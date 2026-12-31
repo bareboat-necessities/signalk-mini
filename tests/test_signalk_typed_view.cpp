@@ -322,6 +322,9 @@ int main() {
 
     model.gnss.fix.fix_lat_deg.set(42.25f, 2000000);
     mark(store, signalk_mini::ModelField::GnssFixLatDeg, source, 2000000);
+    REQUIRE(!view.current_value(signalk_mini::ModelField::GnssFixLatDeg, mapped));
+    model.gnss.fix.fix_lon_deg.set(-74.1, 2000000);
+    mark(store, signalk_mini::ModelField::GnssFixLonDeg, source, 2000000);
     CollectSink second_snapshot;
     publisher.publish_current(second_snapshot, 2000000, true);
     JsonDocument changed_position_delta;
