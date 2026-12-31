@@ -36,7 +36,7 @@ public:
         JsonDocument doc;
         JsonObject item = start_item(doc, source_label, value.path);
         JsonVariant target = item["value"].to<JsonVariant>();
-        if (!write_complex_value(model, value.object_kind, target)) return 0;
+        if (!write_complex_value(model, value, target)) return 0;
         return serialize_delta(dst, dst_size, doc);
     }
 
@@ -46,7 +46,7 @@ public:
         if (value.kind != SignalKMappedValueKind::Object) return signalk_json_write_mapped_scalar(out, value);
         JsonDocument doc;
         JsonVariant target = doc.to<JsonVariant>();
-        if (!write_complex_value(model, value.object_kind, target)) return false;
+        if (!write_complex_value(model, value, target)) return false;
         return out.append_json(target);
     }
 
@@ -55,7 +55,7 @@ public:
     bool build_object_value(const ship_data_model::DataModel<Real>& model,
                             const SignalKMappedValue<Real>& value,
                             JsonVariant target) const {
-        return value.kind == SignalKMappedValueKind::Object && write_complex_value(model, value.object_kind, target);
+        return value.kind == SignalKMappedValueKind::Object && write_complex_value(model, value, target);
     }
 
 private:
@@ -385,7 +385,8 @@ private:
         return any;
     }
 
-    bool write_complex_value(const ship_data_model::DataModel<Real>& model, SignalKObjectKind kind, JsonVariant target) const {
+    bool write_complex_value(const ship_data_model::DataModel<Real>& model, const SignalKMappedValue<Real>& value, JsonVariant target) const {
+        const auto kind = value.object_kind;
         if (kind == SignalKObjectKind::DateTime) {
             const auto& fix = model.gnss.fix;
             char timestamp[32];
@@ -420,14 +421,15 @@ private:
             if (sea.current_direction_magnetic_deg.valid) object["setMagnetic"] = deg_to_rad<Real>(sea.current_direction_magnetic_deg.value);
             return true;
         }
-        return write_object(model, kind, object);
+        return write_object(model, value, object);
     }
 
-    bool write_object(const ship_data_model::DataModel<Real>& model, SignalKObjectKind kind, JsonObject object) const {
+    bool write_object(const ship_data_model::DataModel<Real>& model, const SignalKMappedValue<Real>& value, JsonObject object) const {
+        const auto kind = value.object_kind;
         const SignalKAisDeltaWriter<Real> ais;
         switch (kind) {
         case SignalKObjectKind::AisTargets: return ais.write_targets(model, object);
-        case SignalKObjectKind::AisOwnVessel: return ais.write_own_vessel(model, object);
+        case SignalKObjectKind::AisOwnVessel: return ais.write_own_vessel(model, object, value.include_ais_navigation);
         case SignalKObjectKind::AisSafety: return ais.write_safety(model, object);
         case SignalKObjectKind::AisDataLinkStatus: return ais.write_data_link_status(model, object);
         case SignalKObjectKind::Dsc: return write_dsc(model, object);

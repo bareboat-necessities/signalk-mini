@@ -33,6 +33,7 @@ struct SignalKMappedValue {
     const char* path = nullptr;
     SignalKMappedValueKind kind = SignalKMappedValueKind::Number;
     SignalKObjectKind object_kind = SignalKObjectKind::None;
+    bool include_ais_navigation = true;
     Real number{};
     // Set for latitude/longitude values; `coordinate` keeps full double precision
     // and takes precedence over `number` when serializing.
@@ -78,6 +79,11 @@ public:
     bool map_change(const ship_data_model::DataModel<Real>& model, const ModelChange& change, SignalKMappedValue<Real>& out) const {
         if (!map_field(model, change.field, out)) return false;
         out.source_id = change.source_id;
+        if (change.field == ModelField::AisOwnVesselObject) {
+            const auto& own = model.ais.own_vessel;
+            out.include_ais_navigation = own.last_position_update_us == own.last_seen_us &&
+                                         own.position_input_id == change.source_id;
+        }
         return true;
     }
 

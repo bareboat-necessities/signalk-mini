@@ -1,5 +1,6 @@
 #include <chrono>
 #include <signalk_mini/publisher.hpp>
+#include <signalk_mini/signalk_full_model_writer.hpp>
 #include "replay.hpp"
 // Synthetic 168-bit type 1 AIS reports, varying only MMSI.
 static std::string position_report(unsigned mmsi) {
@@ -99,6 +100,10 @@ int main() {
         ship_data_model::ais_mark_targets_stale_older_than(table,f.now,f.now);
         ship_data_model::ais_expire_targets_older_than(table,f.now,f.now);
         check(events[1] == count-1 && events[2] == count-1 && table.target_count.value == 1, "Stale and expiry events");
+        const auto before = events[0];
+        ship_data_model::ais_clear_targets(table);
+        require(f.send(position_report(300000001),10,'!'));
+        check(events[0] == before + 1, "Clearing vessels keeps event observers");
     }
     {
         Feed f;
@@ -119,6 +124,57 @@ int main() {
         require(f.send(first,10,'!') && f.send(second,10,'!'));
         publisher.publish_pending(sink);
         check(sink.data.find("navigation.position") == std::string::npos, "Static data cannot refresh a published position");
+
+        Feed other;
+        ConnectorConfig connectors[2]{};
+        connectors[0].label = "position-feed";
+        connectors[1].label = "static-feed";
+        config.connectors = connectors;
+        config.connector_count = 2;
+        SignalKPublisher<double> deferred(other.store, config);
+        require(other.send(report,10,'!') && other.send(first,11,'!') && other.send(second,11,'!'));
+        auto correct_source = [&]() {
+            const auto pos = sink.data.find("navigation.position");
+            if (pos == std::string::npos) return false;
+            const auto start = sink.data.rfind("position-feed",pos);
+            return start != std::string::npos && sink.data.find("static-feed",start) > pos;
+        };
+        sink.data.clear();
+        deferred.publish_pending(sink);
+        check(correct_source(), "Queued position retains its input across another receiver's static report");
+        sink.data.clear();
+        require(deferred.publish_current(sink,other.now,true));
+        check(correct_source(), "Current position retains its input across another receiver's static report");
+
+        SignalKFullModelWriter<double> rest;
+        char json[8192];
+        require(rest.write(json,sizeof(json),other.store,config,other.now) > 0);
+        check(std::string(json).find("\"$source\":\"connector0\"") != std::string::npos, "REST uses the position receiver");
+
+        Feed own;
+        config.publisher.current_value_timeout_ms = 1000;
+        SignalKPublisher<double> vdo(own.store,config);
+        require(own.send("AIVDO,1,1,,A,11mg=5@P0oreDP8GD@44lRmD0000,0",10,'!'));
+        sink.data.clear();
+        vdo.publish_pending(sink);
+        check(sink.data.find("\"latitude\"") != std::string::npos, "Own position is initially current");
+        own.now += 600000000;
+        require(own.send("AIVDO,2,1,7,B,51mg=5@2Fe3t<4hk7;=@E=B1HE=<Dh000000,0",10,'!'));
+        require(own.send("AIVDO,2,2,7,B,000U1PR347?os;B0DPSlP00000000000000,2",10,'!'));
+        auto static_only = [&]() {
+            return sink.data.find("TEST VESSEL") != std::string::npos &&
+                   sink.data.find("\"latitude\"") == std::string::npos &&
+                   sink.data.find("speedOverGround") == std::string::npos;
+        };
+        sink.data.clear();
+        vdo.publish_pending(sink);
+        check(static_only(), "Static VDO delta omits old navigation");
+        sink.data.clear();
+        require(vdo.publish_current(sink,own.now));
+        check(static_only(), "Static VDO snapshot omits expired navigation");
+        require(rest.write(json,sizeof(json),own.store,config,own.now) > 0);
+        sink.data = json;
+        check(static_only(), "Static VDO REST response omits expired navigation");
     }
     return risks ? 1 : 0;
 }
