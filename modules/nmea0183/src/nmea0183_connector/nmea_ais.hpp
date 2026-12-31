@@ -585,7 +585,7 @@ bool ais_parse_group_assignment(const char* payload,
 }
 
 bool apply_ais_control_vdm_vdo(const NmeaSentence& sentence,
-                               ship_data_model::DataModel<Real>& model,
+                               ship_data_model::AisData<Real>& ais,
                                uint64_t now_us,
                                ship_data_model::SensorSource source) {
     const char* payload = nullptr;
@@ -608,28 +608,28 @@ bool apply_ais_control_vdm_vdo(const NmeaSentence& sentence,
     switch (header.message_type) {
     case AIS_MESSAGE_TYPE_BINARY_ACKNOWLEDGE:
     case AIS_MESSAGE_TYPE_SAFETY_RELATED_ACKNOWLEDGEMENT:
-        parsed = ais_parse_acknowledgement(payload, payload_len, header, now_us, source, model.ais.acknowledgement, model.ais.targets);
+        parsed = ais_parse_acknowledgement(payload, payload_len, header, now_us, source, ais.acknowledgement, ais.targets);
         break;
     case AIS_MESSAGE_TYPE_UTC_DATE_INQUIRY:
-        parsed = ais_parse_utc_inquiry(payload, payload_len, header, now_us, source, model.ais.utc_inquiry, model.ais.targets);
+        parsed = ais_parse_utc_inquiry(payload, payload_len, header, now_us, source, ais.utc_inquiry, ais.targets);
         break;
     case AIS_MESSAGE_TYPE_INTERROGATION:
-        parsed = ais_parse_interrogation(payload, payload_len, header, now_us, source, model.ais.interrogation, model.ais.targets);
+        parsed = ais_parse_interrogation(payload, payload_len, header, now_us, source, ais.interrogation, ais.targets);
         break;
     case AIS_MESSAGE_TYPE_ASSIGNMENT_MODE_COMMAND:
-        parsed = ais_parse_assignment_command(payload, payload_len, header, now_us, source, model.ais.assignment_command, model.ais.targets);
+        parsed = ais_parse_assignment_command(payload, payload_len, header, now_us, source, ais.assignment_command, ais.targets);
         break;
     case AIS_MESSAGE_TYPE_DGNSS_BINARY_BROADCAST_MESSAGE:
-        parsed = ais_parse_dgnss_broadcast(payload, payload_len, header, now_us, source, model.ais.dgnss_broadcast, model.ais.targets);
+        parsed = ais_parse_dgnss_broadcast(payload, payload_len, header, now_us, source, ais.dgnss_broadcast, ais.targets);
         break;
     case AIS_MESSAGE_TYPE_DATA_LINK_MANAGEMENT:
-        parsed = ais_parse_data_link_management(payload, payload_len, header, now_us, source, model.ais.data_link_management, model.ais.targets);
+        parsed = ais_parse_data_link_management(payload, payload_len, header, now_us, source, ais.data_link_management, ais.targets);
         break;
     case AIS_MESSAGE_TYPE_CHANNEL_MANAGEMENT:
-        parsed = ais_parse_channel_management(payload, payload_len, header, now_us, source, model.ais.channel_management, model.ais.targets);
+        parsed = ais_parse_channel_management(payload, payload_len, header, now_us, source, ais.channel_management, ais.targets);
         break;
     case AIS_MESSAGE_TYPE_GROUP_ASSIGNMENT_COMMAND:
-        parsed = ais_parse_group_assignment(payload, payload_len, header, now_us, source, model.ais.group_assignment, model.ais.targets);
+        parsed = ais_parse_group_assignment(payload, payload_len, header, now_us, source, ais.group_assignment, ais.targets);
         break;
     default:
         break;

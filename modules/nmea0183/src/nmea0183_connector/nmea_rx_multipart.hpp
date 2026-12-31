@@ -89,6 +89,9 @@ NmeaMultipartMessageRecord& select_ais_multipart_record(const NmeaSentence& sent
             return state_.ais_messages[i];
         }
     }
+    // An orphan continuation has no stream slot. Keep diagnostics in the
+    // latest-message view without evicting another peer's in-flight report.
+    if (!sentence.fragment.is_first()) return state_.ais_message;
     uint8_t slot = NMEA_AIS_MULTIPART_SLOT_COUNT;
     if (sentence.fragment.is_first()) {
         for (uint8_t i = 0; i < NMEA_AIS_MULTIPART_SLOT_COUNT; ++i) {
@@ -128,6 +131,7 @@ NmeaNavtexMultipartMessageRecord& select_navtex_multipart_record(const NmeaSente
             return state_.navtex_messages[i];
         }
     }
+    if (!sentence.fragment.is_first()) return state_.navtex_message;
     uint8_t slot = NMEA_NAVTEX_MULTIPART_SLOT_COUNT;
     if (sentence.fragment.is_first()) {
         for (uint8_t i = 0; i < NMEA_NAVTEX_MULTIPART_SLOT_COUNT; ++i) {

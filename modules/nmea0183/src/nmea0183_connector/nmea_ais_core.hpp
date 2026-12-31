@@ -207,6 +207,15 @@ void ais_update_target_header(ship_data_model::AisTargetTableData<Real>& table,
     target->repeat_indicator.set(header.repeat_indicator, now_us);
 }
 
+template<typename Report, typename Destination>
+bool ais_commit_coordinates(const Report& report, Destination& destination, uint64_t now_us) {
+    if (!report.latitude_deg.valid || !report.longitude_deg.valid) return false;
+    destination.latitude_deg = report.latitude_deg;
+    destination.longitude_deg = report.longitude_deg;
+    destination.last_position_update_us = now_us;
+    return true;
+}
+
 void ais_update_target_from_position(ship_data_model::AisTargetTableData<Real>& table,
                                      const ship_data_model::AisPositionReportData<Real>& pos,
                                      bool class_b,
@@ -218,8 +227,7 @@ void ais_update_target_from_position(ship_data_model::AisTargetTableData<Real>& 
     if (pos.message_type.valid) target->last_message_type.set(pos.message_type.value, now_us);
     if (pos.repeat_indicator.valid) target->repeat_indicator.set(pos.repeat_indicator.value, now_us);
     if (pos.navigation_status.valid) target->navigation_status.set(pos.navigation_status.value, now_us);
-    if (pos.latitude_deg.valid) target->latitude_deg.set(pos.latitude_deg.value, now_us);
-    if (pos.longitude_deg.valid) target->longitude_deg.set(pos.longitude_deg.value, now_us);
+    if (ais_commit_coordinates(pos, *target, now_us)) target->stale = false;
     if (pos.speed_over_ground_kn.valid) target->speed_over_ground_kn.set(pos.speed_over_ground_kn.value, now_us);
     if (pos.course_over_ground_deg.valid) target->course_over_ground_deg.set(pos.course_over_ground_deg.value, now_us);
     if (pos.true_heading_deg.valid) target->true_heading_deg.set(pos.true_heading_deg.value, now_us);
@@ -227,8 +235,6 @@ void ais_update_target_from_position(ship_data_model::AisTargetTableData<Real>& 
     target->position_accuracy = pos.position_accuracy;
     target->raim = pos.raim;
     target->class_b = class_b;
-    target->stale = false;
-    target->last_position_update_us = now_us;
     target->last_seen_us = now_us;
 }
 
@@ -238,8 +244,10 @@ void ais_update_legacy_target_from_position(const ship_data_model::AisPositionRe
                                             ship_data_model::SensorSource source) {
     set_source(target.source, source);
     if (pos.mmsi.valid) target.target_number.set(pos.mmsi.value, now_us);
-    if (pos.latitude_deg.valid) target.latitude_deg.set(pos.latitude_deg.value, now_us);
-    if (pos.longitude_deg.valid) target.longitude_deg.set(pos.longitude_deg.value, now_us);
+    target.latitude_deg = pos.latitude_deg;
+    target.longitude_deg = pos.longitude_deg;
+    if (!pos.latitude_deg.valid || !pos.longitude_deg.valid)
+        target.latitude_deg.valid = target.longitude_deg.valid = false;
     if (pos.speed_over_ground_kn.valid) target.speed_kn.set(pos.speed_over_ground_kn.value, now_us);
     if (pos.course_over_ground_deg.valid) {
         target.course_deg.set(pos.course_over_ground_deg.value, now_us);
@@ -257,6 +265,7 @@ bool ais_parse_position_report(const char* payload,
                                ship_data_model::TrackedTargetData<Real>& legacy_target,
                                ship_data_model::AisTargetTableData<Real>& target_table) {
     bool ok = true;
+    out = {}; // an unavailable field must not inherit a previous MMSI's report
     ais_set_header_record(out, header, now_us, source);
 
     if (ais_message_type_is_class_a_position(header.message_type)) {
@@ -282,8 +291,10 @@ bool ais_parse_position_report(const char* payload,
         out.position_accuracy = accuracy;
         ship_data_model::Coordinate lon = 0.0;
         ship_data_model::Coordinate lat = 0.0;
-        if (ais_position_deg(lon_raw, true, lon)) out.longitude_deg.set(lon, now_us);
-        if (ais_position_deg(lat_raw, false, lat)) out.latitude_deg.set(lat, now_us);
+        if (ais_position_deg(lon_raw, true, lon) && ais_position_deg(lat_raw, false, lat)) {
+            out.longitude_deg.set(lon, now_us);
+            out.latitude_deg.set(lat, now_us);
+        }
         if (cog_raw < AIS_COG_NOT_AVAILABLE) out.course_over_ground_deg.set(static_cast<Real>(static_cast<float>(cog_raw) * AIS_TENTHS_SCALE), now_us);
         if (heading_raw < AIS_HEADING_NOT_AVAILABLE) out.true_heading_deg.set(static_cast<Real>(heading_raw), now_us);
         if (timestamp < AIS_TIMESTAMP_NOT_AVAILABLE_S) out.timestamp_s.set(timestamp, now_us);
@@ -302,8 +313,10 @@ bool ais_parse_position_report(const char* payload,
         out.position_accuracy = accuracy;
         ship_data_model::Coordinate lon = 0.0;
         ship_data_model::Coordinate lat = 0.0;
-        if (ais_position_deg(lon_raw, true, lon)) out.longitude_deg.set(lon, now_us);
-        if (ais_position_deg(lat_raw, false, lat)) out.latitude_deg.set(lat, now_us);
+        if (ais_position_deg(lon_raw, true, lon) && ais_position_deg(lat_raw, false, lat)) {
+            out.longitude_deg.set(lon, now_us);
+            out.latitude_deg.set(lat, now_us);
+        }
         if (cog_raw < AIS_COG_NOT_AVAILABLE) out.course_over_ground_deg.set(static_cast<Real>(static_cast<float>(cog_raw) * AIS_TENTHS_SCALE), now_us);
         if (heading_raw < AIS_HEADING_NOT_AVAILABLE) out.true_heading_deg.set(static_cast<Real>(heading_raw), now_us);
         if (timestamp < AIS_TIMESTAMP_NOT_AVAILABLE_S) out.timestamp_s.set(timestamp, now_us);
@@ -336,14 +349,17 @@ bool ais_parse_sar_aircraft_position(const char* payload,
     const bool assigned_mode = ais_get_u(payload, payload_len, 143, 1, ok) != 0u;
     const bool raim = ais_get_u(payload, payload_len, 148, 1, ok) != 0u;
     if (!ok) return false;
+    out = {}; // an unavailable field must not inherit a previous MMSI's report
     ais_set_header_record(out, header, now_us, source);
     if (altitude < AIS_ALTITUDE_NOT_AVAILABLE) out.altitude_m.set(altitude, now_us);
     if (sog_raw < AIS_SOG_NOT_AVAILABLE) out.speed_over_ground_kn.set(static_cast<Real>(static_cast<float>(sog_raw) * AIS_TENTHS_SCALE), now_us);
     out.position_accuracy = accuracy;
     ship_data_model::Coordinate lon = 0.0;
     ship_data_model::Coordinate lat = 0.0;
-    if (ais_position_deg(lon_raw, true, lon)) out.longitude_deg.set(lon, now_us);
-    if (ais_position_deg(lat_raw, false, lat)) out.latitude_deg.set(lat, now_us);
+    if (ais_position_deg(lon_raw, true, lon) && ais_position_deg(lat_raw, false, lat)) {
+        out.longitude_deg.set(lon, now_us);
+        out.latitude_deg.set(lat, now_us);
+    }
     if (cog_raw < AIS_COG_NOT_AVAILABLE) out.course_over_ground_deg.set(static_cast<Real>(static_cast<float>(cog_raw) * AIS_TENTHS_SCALE), now_us);
     if (timestamp < AIS_TIMESTAMP_NOT_AVAILABLE_S) out.timestamp_s.set(timestamp, now_us);
     out.altitude_sensor_barometric = altitude_sensor;
@@ -356,16 +372,13 @@ bool ais_parse_sar_aircraft_position(const char* payload,
     if (target) {
         target->last_message_type.set(header.message_type, now_us);
         target->repeat_indicator.set(header.repeat_indicator, now_us);
-        if (out.latitude_deg.valid) target->latitude_deg.set(out.latitude_deg.value, now_us);
-        if (out.longitude_deg.valid) target->longitude_deg.set(out.longitude_deg.value, now_us);
+        if (ais_commit_coordinates(out, *target, now_us)) target->stale = false;
         if (out.speed_over_ground_kn.valid) target->speed_over_ground_kn.set(out.speed_over_ground_kn.value, now_us);
         if (out.course_over_ground_deg.valid) target->course_over_ground_deg.set(out.course_over_ground_deg.value, now_us);
         if (out.timestamp_s.valid) target->timestamp_s.set(out.timestamp_s.value, now_us);
         target->position_accuracy = out.position_accuracy;
         target->raim = out.raim;
         target->sar_aircraft = true;
-        target->stale = false;
-        target->last_position_update_us = now_us;
     }
     return true;
 }
@@ -390,6 +403,7 @@ bool ais_parse_base_station(const char* payload,
     const AisEpfdType epfd = ais_epfd_type_from_int(static_cast<int32_t>(ais_get_u(payload, payload_len, 134, 4, ok)));
     const bool raim = ais_get_u(payload, payload_len, 148, 1, ok) != 0u;
     if (!ok) return false;
+    out = {}; // an unavailable field must not inherit a previous MMSI's report
     ais_set_header_record(out, header, now_us, source);
     out.year.set(year, now_us);
     out.month.set(month, now_us);
@@ -400,8 +414,10 @@ bool ais_parse_base_station(const char* payload,
     out.position_accuracy = accuracy;
     ship_data_model::Coordinate lon = 0.0;
     ship_data_model::Coordinate lat = 0.0;
-    if (ais_position_deg(lon_raw, true, lon)) out.longitude_deg.set(lon, now_us);
-    if (ais_position_deg(lat_raw, false, lat)) out.latitude_deg.set(lat, now_us);
+    if (ais_position_deg(lon_raw, true, lon) && ais_position_deg(lat_raw, false, lat)) {
+        out.longitude_deg.set(lon, now_us);
+        out.latitude_deg.set(lat, now_us);
+    }
     out.epfd_type.set(epfd, now_us);
     out.raim = raim;
     out.last_update_us = now_us;
@@ -410,13 +426,10 @@ bool ais_parse_base_station(const char* payload,
     if (target) {
         target->last_message_type.set(header.message_type, now_us);
         target->repeat_indicator.set(header.repeat_indicator, now_us);
-        if (out.latitude_deg.valid) target->latitude_deg.set(out.latitude_deg.value, now_us);
-        if (out.longitude_deg.valid) target->longitude_deg.set(out.longitude_deg.value, now_us);
+        if (ais_commit_coordinates(out, *target, now_us)) target->stale = false;
         target->position_accuracy = out.position_accuracy;
         target->raim = out.raim;
         target->base_station = true;
-        target->stale = false;
-        target->last_position_update_us = now_us;
     }
     return true;
 }
@@ -555,14 +568,17 @@ bool ais_parse_aid_to_navigation(const char* payload,
     const bool virtual_aid = ais_get_u(payload, payload_len, 269, 1, ok) != 0u;
     const bool assigned_mode = ais_get_u(payload, payload_len, 270, 1, ok) != 0u;
     if (!ok) return false;
+    out = {}; // an unavailable field must not inherit a previous MMSI's report
     ais_set_header_record(out, header, now_us, source);
     out.aid_type.set(aid_type, now_us);
     ais_copy_text(out.name, sizeof(out.name), payload, payload_len, 43, 20);
     out.position_accuracy = accuracy;
     ship_data_model::Coordinate lon = 0.0;
     ship_data_model::Coordinate lat = 0.0;
-    if (ais_position_deg(lon_raw, true, lon)) out.longitude_deg.set(lon, now_us);
-    if (ais_position_deg(lat_raw, false, lat)) out.latitude_deg.set(lat, now_us);
+    if (ais_position_deg(lon_raw, true, lon) && ais_position_deg(lat_raw, false, lat)) {
+        out.longitude_deg.set(lon, now_us);
+        out.latitude_deg.set(lat, now_us);
+    }
     out.dimension_to_bow_m.set(bow, now_us);
     out.dimension_to_stern_m.set(stern, now_us);
     out.dimension_to_port_m.set(port, now_us);
@@ -580,14 +596,11 @@ bool ais_parse_aid_to_navigation(const char* payload,
         target->last_message_type.set(header.message_type, now_us);
         target->repeat_indicator.set(header.repeat_indicator, now_us);
         target->aid_type.set(aid_type, now_us);
-        if (out.latitude_deg.valid) target->latitude_deg.set(out.latitude_deg.value, now_us);
-        if (out.longitude_deg.valid) target->longitude_deg.set(out.longitude_deg.value, now_us);
+        if (ais_commit_coordinates(out, *target, now_us)) target->stale = false;
         nmea_copy_cstr(target->vessel_name, sizeof(target->vessel_name), out.name);
         target->position_accuracy = out.position_accuracy;
         target->raim = out.raim;
         target->aid_to_navigation = true;
-        target->stale = false;
-        target->last_position_update_us = now_us;
         target->last_static_update_us = now_us;
     }
     return true;
@@ -610,14 +623,17 @@ bool ais_parse_long_range_broadcast(const char* payload,
     const int32_t cog_raw = static_cast<int32_t>(ais_get_u(payload, payload_len, 85, 9, ok));
     const bool gnss_status = ais_get_u(payload, payload_len, 94, 1, ok) != 0u;
     if (!ok) return false;
+    out = {}; // an unavailable field must not inherit a previous MMSI's report
     ais_set_header_record(out, header, now_us, source);
     out.navigation_status.set(nav_status, now_us);
     out.position_accuracy = accuracy;
     out.raim = raim;
     ship_data_model::Coordinate lon = 0.0;
     ship_data_model::Coordinate lat = 0.0;
-    if (ais_long_range_position_deg(lon_raw, true, lon)) out.longitude_deg.set(lon, now_us);
-    if (ais_long_range_position_deg(lat_raw, false, lat)) out.latitude_deg.set(lat, now_us);
+    if (ais_long_range_position_deg(lon_raw, true, lon) && ais_long_range_position_deg(lat_raw, false, lat)) {
+        out.longitude_deg.set(lon, now_us);
+        out.latitude_deg.set(lat, now_us);
+    }
     if (sog_raw < AIS_LONG_RANGE_SOG_NOT_AVAILABLE) out.speed_over_ground_kn.set(static_cast<Real>(sog_raw), now_us);
     if (cog_raw < AIS_LONG_RANGE_COG_NOT_AVAILABLE) out.course_over_ground_deg.set(static_cast<Real>(cog_raw), now_us);
     out.gnss_position_status = gnss_status;
@@ -628,14 +644,11 @@ bool ais_parse_long_range_broadcast(const char* payload,
         target->last_message_type.set(header.message_type, now_us);
         target->repeat_indicator.set(header.repeat_indicator, now_us);
         target->navigation_status.set(nav_status, now_us);
-        if (out.latitude_deg.valid) target->latitude_deg.set(out.latitude_deg.value, now_us);
-        if (out.longitude_deg.valid) target->longitude_deg.set(out.longitude_deg.value, now_us);
+        if (ais_commit_coordinates(out, *target, now_us)) target->stale = false;
         if (out.speed_over_ground_kn.valid) target->speed_over_ground_kn.set(out.speed_over_ground_kn.value, now_us);
         if (out.course_over_ground_deg.valid) target->course_over_ground_deg.set(out.course_over_ground_deg.value, now_us);
         target->position_accuracy = out.position_accuracy;
         target->raim = out.raim;
-        target->stale = false;
-        target->last_position_update_us = now_us;
     }
     return true;
 }
@@ -744,7 +757,7 @@ bool ais_parse_binary_envelope(const char* payload,
 }
 
 bool apply_ais_vdm_vdo(const NmeaSentence& sentence,
-                       ship_data_model::DataModel<Real>& model,
+                       ship_data_model::AisData<Real>& ais,
                        uint64_t now_us,
                        ship_data_model::SensorSource source) {
     if (sentence.field_count < 6) {
@@ -790,54 +803,54 @@ bool apply_ais_vdm_vdo(const NmeaSentence& sentence,
     case AIS_MESSAGE_TYPE_POSITION_REPORT_CLASS_A_SCHEDULED:
     case AIS_MESSAGE_TYPE_POSITION_REPORT_CLASS_A_ASSIGNED:
     case AIS_MESSAGE_TYPE_POSITION_REPORT_CLASS_A_RESPONSE:
-        parsed = ais_parse_position_report(payload, payload_len, header, now_us, source, model.ais.position_report, model.ais.tracked_target, model.ais.targets);
+        parsed = ais_parse_position_report(payload, payload_len, header, now_us, source, ais.position_report, ais.tracked_target, ais.targets);
         break;
     case AIS_MESSAGE_TYPE_BASE_STATION_REPORT:
     case AIS_MESSAGE_TYPE_UTC_DATE_RESPONSE:
-        parsed = ais_parse_base_station(payload, payload_len, header, now_us, source, model.ais.base_station, model.ais.targets);
+        parsed = ais_parse_base_station(payload, payload_len, header, now_us, source, ais.base_station, ais.targets);
         break;
     case AIS_MESSAGE_TYPE_STATIC_AND_VOYAGE_RELATED_DATA:
-        parsed = ais_parse_static_voyage(payload, payload_len, header, now_us, source, model.ais.static_voyage, model.ais.tracked_target, model.ais.targets);
+        parsed = ais_parse_static_voyage(payload, payload_len, header, now_us, source, ais.static_voyage, ais.tracked_target, ais.targets);
         break;
     case AIS_MESSAGE_TYPE_BINARY_ADDRESSED_MESSAGE:
     case AIS_MESSAGE_TYPE_BINARY_BROADCAST_MESSAGE:
     case AIS_MESSAGE_TYPE_SINGLE_SLOT_BINARY_MESSAGE:
     case AIS_MESSAGE_TYPE_MULTI_SLOT_BINARY_MESSAGE:
-        parsed = ais_parse_binary_envelope(payload, payload_len, header, now_us, source, model.ais.binary_envelope, model.ais.targets);
+        parsed = ais_parse_binary_envelope(payload, payload_len, header, now_us, source, ais.binary_envelope, ais.targets);
         break;
     case AIS_MESSAGE_TYPE_SAR_AIRCRAFT_POSITION_REPORT:
-        parsed = ais_parse_sar_aircraft_position(payload, payload_len, header, now_us, source, model.ais.sar_aircraft_position, model.ais.targets);
+        parsed = ais_parse_sar_aircraft_position(payload, payload_len, header, now_us, source, ais.sar_aircraft_position, ais.targets);
         break;
     case AIS_MESSAGE_TYPE_ADDRESSED_SAFETY_RELATED_MESSAGE:
     case AIS_MESSAGE_TYPE_SAFETY_RELATED_BROADCAST_MESSAGE:
-        parsed = ais_parse_safety_text(payload, payload_len, header, now_us, source, model.ais.safety_text, model.ais.targets);
+        parsed = ais_parse_safety_text(payload, payload_len, header, now_us, source, ais.safety_text, ais.targets);
         break;
     case AIS_MESSAGE_TYPE_STANDARD_CLASS_B_POSITION_REPORT:
     case AIS_MESSAGE_TYPE_EXTENDED_CLASS_B_POSITION_REPORT:
-        parsed = ais_parse_position_report(payload, payload_len, header, now_us, source, model.ais.class_b_position_report, model.ais.tracked_target, model.ais.targets);
+        parsed = ais_parse_position_report(payload, payload_len, header, now_us, source, ais.class_b_position_report, ais.tracked_target, ais.targets);
         if (parsed && header.message_type == AIS_MESSAGE_TYPE_EXTENDED_CLASS_B_POSITION_REPORT) {
-            set_source(model.ais.class_b_static.source, source);
-            model.ais.class_b_static.message_type.set(header.message_type, now_us);
-            model.ais.class_b_static.repeat_indicator.set(header.repeat_indicator, now_us);
-            model.ais.class_b_static.mmsi.set(header.mmsi, now_us);
-            ais_copy_text(model.ais.class_b_static.vessel_name, sizeof(model.ais.class_b_static.vessel_name), payload, payload_len, 143, 20);
-            model.ais.class_b_static.last_update_us = now_us;
-            auto* target = ais_find_or_create_target(model.ais.targets, header.mmsi, now_us, source);
+            set_source(ais.class_b_static.source, source);
+            ais.class_b_static.message_type.set(header.message_type, now_us);
+            ais.class_b_static.repeat_indicator.set(header.repeat_indicator, now_us);
+            ais.class_b_static.mmsi.set(header.mmsi, now_us);
+            ais_copy_text(ais.class_b_static.vessel_name, sizeof(ais.class_b_static.vessel_name), payload, payload_len, 143, 20);
+            ais.class_b_static.last_update_us = now_us;
+            auto* target = ais_find_or_create_target(ais.targets, header.mmsi, now_us, source);
             if (target) {
-                nmea_copy_cstr(target->vessel_name, sizeof(target->vessel_name), model.ais.class_b_static.vessel_name);
+                nmea_copy_cstr(target->vessel_name, sizeof(target->vessel_name), ais.class_b_static.vessel_name);
                 target->class_b = true;
                 target->last_static_update_us = now_us;
             }
         }
         break;
     case AIS_MESSAGE_TYPE_AID_TO_NAVIGATION_REPORT:
-        parsed = ais_parse_aid_to_navigation(payload, payload_len, header, now_us, source, model.ais.aid_to_navigation, model.ais.targets);
+        parsed = ais_parse_aid_to_navigation(payload, payload_len, header, now_us, source, ais.aid_to_navigation, ais.targets);
         break;
     case AIS_MESSAGE_TYPE_STATIC_DATA_REPORT:
-        parsed = ais_parse_class_b_static(payload, payload_len, header, now_us, source, model.ais.class_b_static, model.ais.tracked_target, model.ais.targets);
+        parsed = ais_parse_class_b_static(payload, payload_len, header, now_us, source, ais.class_b_static, ais.tracked_target, ais.targets);
         break;
     case AIS_MESSAGE_TYPE_LONG_RANGE_AIS_BROADCAST_MESSAGE:
-        parsed = ais_parse_long_range_broadcast(payload, payload_len, header, now_us, source, model.ais.long_range_broadcast, model.ais.targets);
+        parsed = ais_parse_long_range_broadcast(payload, payload_len, header, now_us, source, ais.long_range_broadcast, ais.targets);
         break;
     default:
         last_error_ = "unsupported AIS message type";
