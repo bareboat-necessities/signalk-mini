@@ -59,5 +59,40 @@ int main() {
         require(f.send("GPGGA,000001,4807.0,N,01131.0,E,1,08,0.9,10,M,0,M,,", 12));
         check(!g.date_year.valid && !g.utc_us.valid && !g.position_utc_us.valid, "Unknown date stays unknown");
     }
+    {
+        Feed f;
+        const auto& g = f.store.model().gnss.fix;
+        require(f.send("GPGGA,235959,4807.0,N,01131.0,E,1,08,0.9,10,M,0,M,,"));
+        require(f.send("GPRMC,000000.250,A,4900.000,N,01131.000,E,,,010127,,,A"));
+        check(g.position_utc_us.valid && g.position_utc_us.value == 1798761600250000LL &&
+              g.fix_lat_deg.value == 49, "First dated fix after an undated midnight rollover");
+    }
+    {
+        NavigationState<double> nav;
+        Feed f;
+        f.store.set_navigation(&nav);
+        require(f.send("GPGGA,123519.250,4807.038,N,01131.0,E,1,08,0.9,10,M,0,M,,"));
+        const auto initial = f.store.snapshot(f.now);
+        const auto received = f.now;
+        require(f.send(rmc));
+        const auto& g = f.store.model().gnss.fix;
+        const auto frame = f.store.snapshot(f.now);
+        check(g.position_utc_us.valid && g.position_utc_us.value == 1798720519250000LL &&
+              g.fix_lat_deg.last_update_us == received && frame[Quantity::Position].received_us == received &&
+              frame[Quantity::Position].utc_us == g.position_utc_us.value && frame.changed(Quantity::Position,initial),
+              "A dated sentence completes UTC without renewing the coordinates");
+    }
+    {
+        NavigationState<double> nav;
+        Feed f;
+        f.store.set_navigation(&nav);
+        require(f.send("GPGGA,123519.250,4807.038,N,01131.0,E,1,08,0.9,10,M,0,M,,",10));
+        require(f.send("GPGGA,123519.250,4907.038,N,01131.0,E,1,08,0.9,10,M,0,M,,",11));
+        require(f.send("GPZDA,123519.250,31,12,2026,00,00",10));
+        check(!f.store.model().gnss.fix.position_utc_us.valid &&
+              nav.latest(10,Quantity::Position).utc_us == 1798720519250000LL &&
+              nav.latest(11,Quantity::Position).utc_us == -1 && f.store.snapshot(f.now)[Quantity::Position].source == 11,
+              "ZDA resolves only the matching receiver without changing source priority");
+    }
     return risks ? 1 : 0;
 }

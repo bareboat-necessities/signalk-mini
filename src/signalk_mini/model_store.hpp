@@ -243,12 +243,17 @@ public:
         auto& fix = model_.gnss.fix;
         const bool loss = fix.fix_valid.revision != before.fix_valid.revision && !fix.fix_valid.value;
         const bool position = fix.fix_lat_deg.revision != before.fix_lat_deg.revision;
-        if (!history_.accept(fix, before, id, now)) {
+        bool resolves_position = false;
+        if (!history_.accept(fix, before, id, now, resolves_position)) {
             fix = before;
             return false;
         }
         if (loss) source_values_.remove_positions(id);
         const bool other = source_id_for(ModelField::GnssFixLatDeg) != id;
+        if (resolves_position) {
+            if (navigation_) navigation_->resolve_position_utc(id, fix.utc_us.value);
+            if (!other && before.fix_lat_deg.valid) fix.position_utc_us = fix.utc_us;
+        }
         if (loss && before.fix_lat_deg.valid && other) {
             if (navigation_) navigation_->invalidate(id, Quantity::Position, now);
             fix = before;
