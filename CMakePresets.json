@@ -1,0 +1,20 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "native",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "SIGNALK_MINI_DAEMON": "ON",
+        "SIGNALK_MINI_INSTRUMENTATION": "none"
+      }
+    },
+    { "name": "strict", "inherits": "native", "cacheVariables": { "SIGNALK_MINI_STRICT_WARNINGS": "ON", "SIGNALK_MINI_CLIENT": "ON" } },
+    { "name": "address-undefined", "inherits": "native", "cacheVariables": { "SIGNALK_MINI_INSTRUMENTATION": "address-undefined" } },
+    { "name": "thread", "inherits": "native", "cacheVariables": { "SIGNALK_MINI_INSTRUMENTATION": "thread" } },
+    { "name": "memcheck", "inherits": "native", "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" } },
+    { "name": "release", "inherits": "native", "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "BUILD_TESTING": "OFF", "SIGNALK_MINI_EXAMPLE": "OFF" } }
+  ]
+}

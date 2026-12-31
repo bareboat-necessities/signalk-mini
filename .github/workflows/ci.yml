@@ -1,46 +1,39 @@
-name: CI
-
+name: Core
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+concurrency:
+  group: core-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   linux:
-    name: linux (${{ matrix.name }})
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: debug
-            cmake_args: ""
-          - name: strict-warnings
-            cmake_args: "-DSIGNALK_MINI_STRICT_WARNINGS=ON"
-          - name: asan-ubsan
-            cmake_args: "-DSIGNALK_MINI_SANITIZE=ON"
-    env:
-      ASAN_OPTIONS: detect_stack_use_after_return=1:strict_string_checks=1
-      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+    name: Strict Linux and WebSocket client
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Install Linux dependencies
-        run: sudo apt-get update && sudo apt-get install -y libevent-dev libconfig-dev pkg-config
-      - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug ${{ matrix.cmake_args }}
-      - name: Build
-        run: cmake --build build --parallel 4
-      - name: Test
-        run: ctest --test-dir build --output-on-failure --parallel "$(nproc)"
-      - name: Upload CTest diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v4
+      - uses: ./.github/actions/native
         with:
-          name: ctest-diagnostics-${{ matrix.name }}
-          path: build/Testing/Temporary/
-          if-no-files-found: ignore
+          profile: strict
+      - run: apt-get install -y libcurl4-openssl-dev
+      - run: bash ci/runtime.sh strict
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: strict-ctest
+          path: build-strict/Testing/Temporary/
 
   native:
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -51,31 +44,16 @@ jobs:
       - name: Build offline C++17 library example
         run: |
           cmake -S . -B offline -DSIGNALK_MINI_DAEMON=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=ON
-          cmake --build offline --config Debug
-          ctest --test-dir offline -C Debug --output-on-failure
+          cmake --build offline --config Debug --parallel 3
+          ctest --test-dir offline -C Debug --output-on-failure --no-tests=error
           cmake --install offline --config Debug --prefix "${{ github.workspace }}/prefix"
       - name: Consume installed targets with C++20
         run: |
           cmake -S examples/native -B installed -DCMAKE_PREFIX_PATH="${{ github.workspace }}/prefix"
-          cmake --build installed --config Debug
-          ctest --test-dir installed -C Debug --output-on-failure
+          cmake --build installed --config Debug --parallel 3
+          ctest --test-dir installed -C Debug --output-on-failure --no-tests=error
       - name: Consume source targets with C++20
         run: |
           cmake -S examples/native -B embedded -DMINI_SOURCE="${{ github.workspace }}"
-          cmake --build embedded --config Debug
-          ctest --test-dir embedded -C Debug --output-on-failure
-
-  signal-k-client:
-    runs-on: ubuntu-latest
-    container: debian:trixie
-    steps:
-      - name: Install WebSocket-enabled curl and build dependencies
-        run: |
-          apt-get update
-          apt-get install -y ca-certificates git cmake g++ python3 pkg-config libevent-dev libconfig-dev libcurl4-openssl-dev
-      - uses: actions/checkout@v4
-      - name: Verify client against mock server and daemon
-        run: |
-          cmake -S . -B build -DSIGNALK_MINI_CLIENT=ON -DSIGNALK_MINI_STRICT_WARNINGS=ON
-          cmake --build build --parallel 2 --target test_signalk_client signalk-mini
-          ctest --test-dir build --output-on-failure -R 'test_signalk_client|test_client_against_mini'
+          cmake --build embedded --config Debug --parallel 3
+          ctest --test-dir embedded -C Debug --output-on-failure --no-tests=error

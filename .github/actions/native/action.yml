@@ -1,0 +1,33 @@
+name: Trixie build tools
+description: Set up pinned JSON headers and isolated compiler cache
+inputs:
+  profile:
+    description: Build and instrumentation profile
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        apt-get update
+        apt-get install -y --no-install-recommends ca-certificates git cmake g++ ninja-build python3 pkg-config libevent-dev libconfig-dev ccache
+        echo "compiler=$(g++ -dumpfullversion)" >> "$GITHUB_OUTPUT"
+        echo "CCACHE_DIR=$GITHUB_WORKSPACE/build-cache" >> "$GITHUB_ENV"
+        echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+        echo "CCACHE_MAXSIZE=400M" >> "$GITHUB_ENV"
+      id: tools
+    - uses: actions/cache@v4
+      with:
+        path: build-cache
+        key: trixie-${{ runner.arch }}-gcc${{ steps.tools.outputs.compiler }}-json743-${{ inputs.profile }}-${{ github.sha }}
+        restore-keys: trixie-${{ runner.arch }}-gcc${{ steps.tools.outputs.compiler }}-json743-${{ inputs.profile }}-
+    - uses: actions/cache@v4
+      id: json
+      with:
+        path: build-json
+        key: ArduinoJson-77771d3c07668e01d8f52acb03910c1110bb373f
+    - if: steps.json.outputs.cache-hit != 'true'
+      shell: bash
+      run: git clone --depth 1 --branch v7.4.3 https://github.com/bblanchon/ArduinoJson.git build-json
+    - shell: bash
+      run: test "$(git -C build-json rev-parse HEAD)" = 77771d3c07668e01d8f52acb03910c1110bb373f
