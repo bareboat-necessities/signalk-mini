@@ -103,7 +103,16 @@ python3 /smoke.py /usr/bin/signalk-mini $version && echo MINI_SMOKE_OK
 GUEST
     chmod +x files/etc/rc.local
     make image PROFILE="$profile" PACKAGES="signalk-mini python3" FILES="$PWD/files" ROOTFS_PARTSIZE=256
-    gzip -dc bin/targets/x86/64/*generic-ext4-combined.img.gz > disk.img
+    # fwtool appends OpenWrt metadata after the gzip member. Validate the
+    # member (including CRC) without treating that trailer as a second stream.
+    python3 - bin/targets/x86/64/*generic-ext4-combined.img.gz <<'PYTHON'
+from pathlib import Path
+import sys
+import zlib
+
+image, = sys.argv[1:]
+Path("disk.img").write_bytes(zlib.decompress(Path(image).read_bytes(), wbits=31))
+PYTHON
     timeout -k 10 180 qemu-system-x86_64 -m 512 -nographic -no-reboot -nic none \
         -drive file=disk.img,format=raw,if=virtio |& tee boot.log
     grep -aq MINI_SMOKE_OK boot.log
