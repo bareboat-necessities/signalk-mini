@@ -4,6 +4,8 @@ $version = ((Get-Content library.properties | Select-String '^version=') -split 
 $name = "signalk-mini-$version-windows-amd64"
 $stage = "$PWD/build-stage"
 $prefix = "$PWD/build-release/vcpkg_installed/x64-windows"
+$baseline = (Get-Content ci/windows/vcpkg.json -Raw | ConvertFrom-Json)."builtin-baseline"
+git -C $env:VCPKG_INSTALLATION_ROOT fetch origin $baseline
 cmake --preset release "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
     "-DVCPKG_MANIFEST_DIR=$PWD/ci/windows" -DVCPKG_MANIFEST_MODE=ON -DVCPKG_TARGET_TRIPLET=x64-windows
 cmake --build build-release -j 3
