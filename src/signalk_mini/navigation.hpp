@@ -44,7 +44,7 @@ struct NavigationSnapshot {
     bool changed(Quantity q, const NavigationSnapshot& previous) const {
         const auto& a = (*this)[q];
         const auto& b = previous[q];
-        return a.revision != b.revision || a.valid != b.valid || a.source != b.source;
+        return a.revision != b.revision || a.valid != b.valid || a.source != b.source || a.utc_us != b.utc_us;
     }
 };
 
@@ -91,6 +91,14 @@ public:
     Measurement latest(SourceId id, Quantity q) const {
         auto* s = find(id);
         return s ? s->data[index_of(q)] : Measurement{};
+    }
+    // Completing an epoch changes metadata only. Keep receipt and selection
+    // priority intact even when another receiver has reported in between.
+    void resolve_position_utc(SourceId id, int64_t utc) {
+        if (auto* s = get(id)) {
+            auto& position = s->data[index_of(Quantity::Position)];
+            if (position.valid && position.utc_us < 0) position.utc_us = utc;
+        }
     }
     void invalidate(SourceId id, Quantity q, uint64_t now) {
         if (auto* s = get(id)) {
