@@ -11,6 +11,25 @@ inline constexpr size_t DefaultGnssSkyViewCapacity = 24;
 inline constexpr size_t DefaultGnssSkyViewCapacity = 64;
 #endif
 
+inline constexpr int64_t DayUs = 86400000000LL;
+
+inline int days_in_month(int year, int month) {
+    constexpr int lengths[] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    if (month < 1 || month > 12) return 0;
+    return lengths[month - 1] + (month == 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
+}
+
+inline bool valid_date(int year, int month, int day) {
+    return year >= 1970 && year <= 9999 && day >= 1 && day <= days_in_month(year, month);
+}
+
+inline int64_t midnight_us(int year, int month, int day) {
+    const int y = year - 1;
+    int days = (year - 1970) * 365 + y / 4 - y / 100 + y / 400 - 477 + day - 1;
+    for (int m = 1; m < month; ++m) days += days_in_month(year, m);
+    return days * DayUs;
+}
+
 template<typename Real = float>
 struct GnssSatelliteObservation {
     int16_t satellite_id = -1;
@@ -58,10 +77,46 @@ struct GnssData {
     char talker_id[3] = {0};
     RangeSetting<Real> rate_hz;
 
-    Stamped<Real> timestamp_s;
+    Stamped<double> timestamp_s; // UTC seconds since midnight, independent of Real
+    Stamped<int64_t> utc_us;     // Unix microseconds, only when the date is known
+    Stamped<int64_t> position_utc_us; // epoch of the coordinate pair
     Stamped<int32_t> date_day;
     Stamped<int32_t> date_month;
     Stamped<int32_t> date_year;
+    void set_time(double seconds, uint64_t now, int year = 0, int month = 0, int day = 0) {
+        const bool dated = valid_date(year, month, day);
+        int64_t us = static_cast<int64_t>(seconds * 1e6 + (seconds < 0 ? -0.5 : 0.5));
+        if (us < 0) {
+            us += DayUs;
+            if (dated && --day == 0) {
+                if (--month == 0) { month = 12; --year; }
+                day = days_in_month(year, month);
+            }
+        } else if (us >= DayUs) {
+            us -= DayUs;
+            if (dated && ++day > days_in_month(year, month)) {
+                day = 1;
+                if (++month > 12) { month = 1; ++year; }
+            }
+        }
+        timestamp_s.set(us / 1e6, now);
+        if (dated) {
+            date_year.set(year, now);
+            date_month.set(month, now);
+            date_day.set(day, now);
+            utc_us.set(midnight_us(year, month, day) + us, now);
+        } else {
+            date_year.valid = date_month.valid = date_day.valid = utc_us.valid = false;
+        }
+    }
+
+    void lose_fix(uint64_t now) {
+        fix_valid.set(false, now);
+        fix_quality.set(0, now);
+        fix_lat_deg.valid = fix_lon_deg.valid = fix_alt_hae_m.valid = position_utc_us.valid = false;
+        last_update_us = now;
+    }
+
     Stamped<int32_t> local_zone_hours;
     Stamped<int32_t> local_zone_minutes;
     Stamped<Real> track_deg;

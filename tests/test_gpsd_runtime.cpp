@@ -1,3 +1,4 @@
+#include <ctime>
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -135,7 +136,11 @@ int main() {
     REQUIRE(std::strstr(watch, "/dev/ttyACM0") != nullptr);
 
     REQUIRE(send_all(accepted.get(), "{\"class\":\"VERSION\",\"release\":\"3.25\",\"proto_major\":3,\"proto_minor\":14}\n"));
-    const char* tpv = "{\"class\":\"TPV\",\"device\":\"/dev/ttyACM0\",\"mode\":3,\"time\":\"2026-07-17T05:06:07Z\",\"lat\":40.7654321,\"lon\":-74.1234567,\"altMSL\":12.3,\"speed\":2.0,\"track\":81.0}\n";
+    char tpv[512];
+    const auto current = std::time(nullptr);
+    char utc[32];
+    std::strftime(utc, sizeof(utc), "%Y-%m-%dT%H:%M:%SZ", std::gmtime(&current));
+    std::snprintf(tpv, sizeof(tpv), "{\"class\":\"TPV\",\"device\":\"/dev/ttyACM0\",\"mode\":3,\"time\":\"%s\",\"lat\":40.7654321,\"lon\":-74.1234567,\"altMSL\":12.3,\"speed\":2.0,\"track\":81.0}\n", utc);
     REQUIRE(::write(accepted.get(), tpv, 31) == 31);
     for (int i = 0; i < 5; ++i) app.tick();
     REQUIRE(send_all(accepted.get(), tpv + 31));

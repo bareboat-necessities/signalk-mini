@@ -64,7 +64,7 @@ jobs:
       - name: Compile AtomS3R sketch
         run: |
           arduino-cli compile \
-            --fqbn esp32:esp32:esp32s3 \
+            --fqbn esp32:esp32:esp32s3:PartitionScheme=min_spiffs \
             --library . \
             --library modules/async-event-loop \
             --library modules/data-model \
@@ -75,7 +75,7 @@ jobs:
       - name: Compile Signal K ESP32-S3 sketch
         run: |
           arduino-cli compile \
-            --fqbn esp32:esp32:esp32s3 \
+            --fqbn esp32:esp32:esp32s3:PartitionScheme=min_spiffs \
             --library . \
             --library modules/async-event-loop \
             --library modules/data-model \

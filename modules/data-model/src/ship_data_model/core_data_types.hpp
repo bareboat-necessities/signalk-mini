@@ -40,9 +40,12 @@ template<typename T>
 struct Stamped {
     T value{};
     bool valid = false;
+    // Compare across a single decode, even when several records share a receipt time.
+    uint8_t revision = 0;
     uint64_t last_update_us = 0;
 
     void set(const T& v, uint64_t now_us) {
+        ++revision;
         value = v;
         valid = true;
         last_update_us = now_us;

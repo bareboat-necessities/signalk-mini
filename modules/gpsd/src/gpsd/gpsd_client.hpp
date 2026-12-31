@@ -75,11 +75,16 @@ inline bool parse_iso8601_utc(const char* text,
                               int32_t& month,
                               int32_t& day,
                               double& seconds_of_day) {
-    if (!text) return false;
+    if (!text || strlen(text) < 20 || text[strlen(text)-1] != 'Z') return false;
+    for (size_t i = 0; text[i+1]; ++i) {
+        if (i == 4 || i == 7 || i == 10 || i == 13 || i == 16) continue;
+        if (i == 19 && text[i] == '.' && text[i+1] != 'Z') continue;
+        if (text[i] < '0' || text[i] > '9' || i == 19) return false;
+    }
     int y = 0, mo = 0, d = 0, h = 0, mi = 0;
     double sec = 0.0;
     if (sscanf(text, "%d-%d-%dT%d:%d:%lf", &y, &mo, &d, &h, &mi, &sec) != 6) return false;
-    if (y < 1970 || mo < 1 || mo > 12 || d < 1 || d > 31 || h < 0 || h > 23 || mi < 0 || mi > 59 || sec < 0.0 || sec >= 61.0) return false;
+    if (!ship_data_model::valid_date(y, mo, d) || h < 0 || h > 23 || mi < 0 || mi > 59 || sec < 0.0 || sec >= 61.0) return false;
     year = y;
     month = mo;
     day = d;
@@ -101,7 +106,17 @@ public:
     explicit Client(const char* device = nullptr, bool include_sky = true, bool include_gst = true)
         : device_(device), include_sky_(include_sky), include_gst_(include_gst) {}
 
+    // Replay can supply a deterministic UTC clock or leave wall-time checks off.
+    using UtcClock = int64_t (*)();
+    void set_utc_clock(UtcClock clock, int64_t max_age_us = 10000000, int64_t future_us = 2000000) {
+        clock_ = clock;
+        max_age_ = max_age_us;
+        future_ = future_us;
+    }
+    const char* device() const { return nonempty(device_) ? device_ : observed_; }
+
     void configure(const char* device, bool include_sky, bool include_gst) {
+        observed_[0] = 0;
         device_ = device;
         include_sky_ = include_sky;
         include_gst_ = include_gst;
@@ -194,9 +209,12 @@ private:
     }
 
     bool device_matches(JsonObjectConst object) {
-        if (!nonempty(device_)) return true;
         const char* report_device = object["device"] | "";
-        if (report_device[0] && strcmp(report_device, device_) == 0) return true;
+        if (!nonempty(device()) && strlen(report_device) < sizeof(observed_)) {
+            strcpy(observed_, report_device);
+            return true;
+        }
+        if (strcmp(report_device, device()) == 0) return true;
         ++diagnostics_.device_mismatch_count;
         return false;
     }
@@ -212,22 +230,6 @@ private:
         return UpdateKind::Version;
     }
 
-    void apply_time(JsonObjectConst object,
-                    ship_data_model::GnssData<Real>& fix,
-                    ship_data_model::GnssFixAccuracyData<Real>* accuracy,
-                    uint64_t now_us) {
-        const char* time = object["time"].as<const char*>();
-        int32_t year = 0, month = 0, day = 0;
-        double seconds = 0.0;
-        if (parse_iso8601_utc(time, year, month, day, seconds)) {
-            fix.date_year.set(year, now_us);
-            fix.date_month.set(month, now_us);
-            fix.date_day.set(day, now_us);
-            fix.timestamp_s.set(static_cast<Real>(seconds), now_us);
-            if (accuracy) accuracy->utc_time_s.set(static_cast<Real>(seconds), now_us);
-        }
-    }
-
     UpdateKind apply_tpv(JsonObjectConst object,
                          ship_data_model::DataModel<Real>& model,
                          uint64_t now_us,
@@ -235,22 +237,40 @@ private:
         auto& fix = model.gnss.fix;
         auto& accuracy = model.gnss.fix_accuracy;
         const int32_t mode = object["mode"] | 0;
-        const bool valid_fix = mode >= 2;
-        fix.source.value = source;
+        if (mode < 1 || mode > 3) return UpdateKind::None;
+        double lat, lon;
+        const bool pair = read_number(object, "lat", lat) && read_number(object, "lon", lon) &&
+                          lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
+        const char* time = object["time"].as<const char*>();
+        if (time) {
+            int32_t y, m, d;
+            double seconds;
+            if (!parse_iso8601_utc(time, y, m, d, seconds)) return UpdateKind::None;
+            if (clock_) {
+                const auto age = clock_() - ship_data_model::midnight_us(y, m, d) - static_cast<int64_t>(seconds * 1e6);
+                if (age > max_age_ || age < -future_) return UpdateKind::None;
+            }
+            fix.set_time(seconds, now_us, y, m, d);
+            accuracy.utc_time_s.set(static_cast<Real>(seconds), now_us);
+        }
         accuracy.source.value = source;
-        fix.fix_type.set(mode, now_us);
-        fix.fix_valid.set(valid_fix, now_us);
-        fix.fix_quality.set(valid_fix ? 1 : 0, now_us);
-        apply_time(object, fix, &accuracy, now_us);
+        if (mode == 1 || pair) {
+            fix.source.value = source;
+            fix.fix_type.set(mode, now_us);
+            if (mode == 1) fix.lose_fix(now_us);
+            else {
+                fix.fix_valid.set(true, now_us);
+                fix.fix_quality.set(1, now_us);
+                fix.fix_lat_deg.set(lat, now_us);
+                fix.fix_lon_deg.set(lon, now_us);
+            }
+        }
 
         double value = 0.0;
-        if (valid_fix) {
-            if (read_number(object, "lat", value)) fix.fix_lat_deg.set(static_cast<ship_data_model::Coordinate>(value), now_us);
-            if (read_number(object, "lon", value)) fix.fix_lon_deg.set(static_cast<ship_data_model::Coordinate>(value), now_us);
-            if (read_number(object, "altMSL", value)) fix.fix_alt_msl_m.set(static_cast<Real>(value), now_us);
-            if (read_number(object, "altHAE", value)) fix.fix_alt_hae_m.set(static_cast<Real>(value), now_us);
-            if (fix.fix_alt_msl_m.valid && fix.fix_alt_hae_m.valid &&
-                (fix.fix_alt_msl_m.last_update_us == now_us || fix.fix_alt_hae_m.last_update_us == now_us)) {
+        if (mode >= 2) {
+            if (pair && read_number(object, "altMSL", value)) fix.fix_alt_msl_m.set(static_cast<Real>(value), now_us);
+            if (pair && read_number(object, "altHAE", value)) fix.fix_alt_hae_m.set(static_cast<Real>(value), now_us);
+            if (pair && object["altMSL"].is<double>() && object["altHAE"].is<double>()) {
                 fix.geoidal_separation_m.set(fix.fix_alt_hae_m.value - fix.fix_alt_msl_m.value, now_us);
             }
             if (read_number(object, "speed", value)) fix.speed_kn.set(static_cast<Real>(value * MetersPerSecondToKnots), now_us);
@@ -259,9 +279,10 @@ private:
         }
 
         double epx = 0.0, epy = 0.0;
-        const bool has_epx = read_number(object, "epx", epx);
-        const bool has_epy = read_number(object, "epy", epy);
-        if (has_epx || has_epy) accuracy.horizontal_accuracy_m.set(static_cast<Real>(has_epx && has_epy ? (epx > epy ? epx : epy) : (has_epx ? epx : epy)), now_us);
+        const bool has_epx = read_number(object, "epx", epx) && epx >= 0;
+        const bool has_epy = read_number(object, "epy", epy) && epy >= 0;
+        if (read_number(object, "eph", value) && value >= 0) accuracy.horizontal_accuracy_m.set(static_cast<Real>(value), now_us);
+        else if (has_epx || has_epy) accuracy.horizontal_accuracy_m.set(static_cast<Real>(has_epx && has_epy ? (epx > epy ? epx : epy) : (has_epx ? epx : epy)), now_us);
         if (read_number(object, "epv", value)) accuracy.vertical_accuracy_m.set(static_cast<Real>(value), now_us);
         if (read_number(object, "eps", value)) accuracy.speed_accuracy_m_s.set(static_cast<Real>(value), now_us);
         if (read_number(object, "epd", value)) accuracy.track_accuracy_deg.set(static_cast<Real>(value), now_us);
@@ -361,6 +382,9 @@ private:
         return UpdateKind::Accuracy;
     }
 
+    char observed_[128]{};
+    UtcClock clock_ = nullptr;
+    int64_t max_age_ = 0, future_ = 0;
     const char* device_ = nullptr;
     bool include_sky_ = true;
     bool include_gst_ = true;

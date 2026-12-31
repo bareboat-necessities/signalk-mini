@@ -277,18 +277,20 @@ private:
             else fix_quality = 1;
         }
 
+        if (fix_ok && (read_i32_le(payload_ + 28) < -900000000 || read_i32_le(payload_ + 28) > 900000000 ||
+                       read_i32_le(payload_ + 24) < -1800000000 || read_i32_le(payload_ + 24) > 1800000000))
+            return UpdateKind::None;
         fix.fix_type.set(static_cast<int32_t>(fix_type), now_us);
         fix.fix_quality.set(fix_quality, now_us);
-        fix.fix_valid.set(fix_ok, now_us);
+        if (fix_ok) fix.fix_valid.set(true, now_us);
+        else fix.lose_fix(now_us);
         fix.satellites_used.set(static_cast<int32_t>(payload_[23]), now_us);
         dop.fix_mode.set(fix_ok ? (fix_type == 2 ? 2 : 3) : 1, now_us);
 
-        if ((valid & 0x03u) == 0x03u && valid_calendar_date(year, month, day) && hour <= 23 && minute <= 59 && second <= 60) {
+        if ((valid & 2u) && hour <= 23 && minute <= 59 && second <= 60) {
             const int32_t nano = read_i32_le(payload_ + 16);
-            fix.timestamp_s.set(utc_seconds_of_day<Real>(hour, minute, second, nano), now_us);
-            fix.date_year.set(year, now_us);
-            fix.date_month.set(static_cast<int32_t>(month), now_us);
-            fix.date_day.set(static_cast<int32_t>(day), now_us);
+            fix.set_time(utc_seconds_of_day<double>(hour, minute, second, nano), now_us,
+                         (valid & 1u) ? year : 0, month, day);
         }
 
         accuracy.time_accuracy_s.set(static_cast<Real>(read_u32_le(payload_ + 12)) / static_cast<Real>(1000000000), now_us);

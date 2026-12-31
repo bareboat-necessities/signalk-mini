@@ -44,5 +44,15 @@ int main() {
     REQUIRE(input.feed_octets(reinterpret_cast<const uint8_t*>(gst), std::strlen(gst), 10, 1300));
     NEAR(model.gnss.fix_accuracy.semi_major_accuracy_m.value, 2.1f, 0.001);
     NEAR(model.gnss.fix_accuracy.horizontal_accuracy_m.value, 1.4f, 0.001);
+    input.client().set_utc_clock([]() -> int64_t { return ship_data_model::midnight_us(2026,7,17) + 18370000000LL; });
+    auto send = [&](const char* data) {
+        return input.feed_octets(reinterpret_cast<const uint8_t*>(data), std::strlen(data), 10, 1500);
+    };
+    REQUIRE(!send("{\"class\":\"TPV\",\"mode\":3,\"lat\":1,\"lon\":2}\n"));
+    REQUIRE(!send("{\"class\":\"TPV\",\"device\":\"/dev/ttyACM0\",\"mode\":3,\"time\":\"2026-07-17T05:05:00Z\",\"lat\":1,\"lon\":2}\n"));
+    REQUIRE(!send("{\"class\":\"TPV\",\"device\":\"/dev/ttyACM0\",\"mode\":3,\"time\":\"2026-07-17T05:07:00Z\",\"lat\":1,\"lon\":2}\n"));
+    REQUIRE(send("{\"class\":\"TPV\",\"device\":\"/dev/ttyACM0\",\"mode\":3,\"lat\":1,\"speed\":2,\"eph\":4,\"epx\":2}\n"));
+    REQUIRE(!model.gnss.fix.fix_valid.value);
+    REQUIRE(model.gnss.fix_accuracy.horizontal_accuracy_m.value == 4);
     return 0;
 }
