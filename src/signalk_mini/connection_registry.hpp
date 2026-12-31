@@ -48,6 +48,7 @@ public:
             if (!entries_[i].connection) {
                 entries_[i] = Entry{};
                 entries_[i].connection = &connection;
+                entries_[i].session = ++next_session_;
                 entries_[i].flags = flags;
                 ++count_;
                 return true;
@@ -62,6 +63,11 @@ public:
         entries_[index] = Entry{};
         if (count_ > 0) --count_;
         return true;
+    }
+
+    uint64_t session(async_event_loop::ITcpConnection& connection) const {
+        const int i = index_of(connection);
+        return i < 0 ? 0 : entries_[i].session;
     }
 
     bool allow_rx(async_event_loop::ITcpConnection& connection) const {
@@ -117,6 +123,7 @@ public:
 private:
     struct Entry {
         async_event_loop::ITcpConnection* connection = nullptr;
+        uint64_t session = 0;
         ConnectionFlags flags{};
         StreamDeliveryState stream{};
     };
@@ -132,6 +139,7 @@ private:
 
     Entry entries_[MaxConnections]{};
     size_t count_ = 0;
+    uint64_t next_session_ = 0;
 };
 
 } // namespace signalk_mini

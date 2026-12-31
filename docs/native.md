@@ -62,3 +62,22 @@ The maintainer needs to confirm redistribution terms before downstream
 distribution. Installing this package does not establish a license.
 
 See [navigation selection](navigation.md) and the optional [receive-only Signal K client](signalk-client.md).
+
+## Client integration and redistribution review
+
+For client-enabled C++20 consumption see [the chart adapter](../examples/native/chart.cpp).
+It maps optional fields, source age and UTC independently using a small local
+stand-in for the chart API. Run `python3 ci/client.py` from the checkout to
+build the C++17 client and exercise both installed and source C++20 targets.
+The [client requirements](signalk-client.md) apply only with the client enabled.
+
+**Bundling remains a separate maintainer decision.** Confirm the rights and
+required notices for Mini and each copied module listed above, including
+local modifications, before distributing BBN binaries. Record the applicable
+grants or obtain authorization from the relevant rightsholders. For packaged
+dependencies retain ArduinoJson's MIT notice, the libevent copyright and
+BSD-style terms, the libconfig LGPL materials when bundling the daemon,
+and the curl copyright and permission notice when shipping libcurl. Inventory
+the actual TLS, compression and other dependencies of the chosen libcurl
+build and satisfy their respective terms. A successful SDK build or CI run
+does not resolve this review.

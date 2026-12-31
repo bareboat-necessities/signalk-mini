@@ -25,14 +25,19 @@ public:
     bool timestamp_current(uint64_t last_update_us) const { return timestamp_is_current(last_update_us); }
 
     bool current_value(ModelField field, SignalKMappedValue<Real>& out) const {
+        if (store_.disconnected(field)) return false;
         if (!mapper_.map_field(store_.model(), field, out) || !out.path) return false;
+        const auto receiver = source_for(field, out);
+        if (out.object_kind == SignalKObjectKind::Attitude &&
+            (!store_.has_value(field) || !select_attitude(store_, receiver, out))) return false;
         if (out.last_update_us == 0 && strcmp(out.path, signalk_path::SteeringAutopilotState) == 0) {
             out.last_update_us = store_.autopilot_state_last_update_us();
         }
         if (out.last_update_us == 0) out.last_update_us = aggregate_last_update_us(field);
         if (out.last_update_us == 0 && !store_.has_value(field)) return false;
         if (!is_current(out)) return false;
-        out.source_id = source_for(field, out);
+        out.source_id = receiver.source;
+        out.peer = receiver.peer;
         if (field == ModelField::AisOwnVesselObject)
             out.include_ais_navigation = timestamp_current(model().ais.own_vessel.last_position_update_us);
         return !store_.remote(out.source_id);
@@ -110,7 +115,7 @@ public:
             : "signalk-mini";
     }
 
-    bool source_key(SourceId source_id, char* dst, size_t dst_size) const {
+    bool source_key(SourceId source_id, char* dst, size_t dst_size, uint64_t peer = 0) const {
         if (!dst || dst_size == 0) return false;
         int len = 0;
         if (source_id >= FirstConnectorSourceId) {
@@ -119,7 +124,10 @@ public:
         } else {
             len = snprintf(dst, dst_size, "signalk-mini");
         }
-        return len > 0 && static_cast<size_t>(len) < dst_size;
+        if (len <= 0 || static_cast<size_t>(len) >= dst_size) return false;
+        if (!peer) return true;
+        const int n = snprintf(dst + len, dst_size - len, "-%llu", static_cast<unsigned long long>(peer));
+        return n > 0 && static_cast<size_t>(n) < dst_size - len;
     }
 
 private:
@@ -228,7 +236,7 @@ private:
         return true;
     }
 
-    SourceId newest_source(ModelField a, uint64_t ta,
+    ReceiverId newest_source(ModelField a, uint64_t ta,
                            ModelField b, uint64_t tb,
                            ModelField c = ModelField::None, uint64_t tc = 0,
                            ModelField d = ModelField::None, uint64_t td = 0) const {
@@ -237,17 +245,14 @@ private:
         if (tb > timestamp) { selected = b; timestamp = tb; }
         if (tc > timestamp) { selected = c; timestamp = tc; }
         if (td > timestamp) { selected = d; }
-        return store_.source_id_for(selected);
+        return store_.receiver_for(selected);
     }
 
-    SourceId source_for(ModelField field, const SignalKMappedValue<Real>& mapped) const {
+    ReceiverId source_for(ModelField field, const SignalKMappedValue<Real>& mapped) const {
         const auto& model = store_.model();
         switch (mapped.object_kind) {
         case SignalKObjectKind::Position:
-            return store_.source_id_for(ModelField::GnssFixLatDeg);
-        case SignalKObjectKind::Attitude:
-            return newest_source(ModelField::ImuPitchDeg, model.ins.imu.pitch_deg.last_update_us,
-                                 ModelField::ImuRollDeg, model.ins.imu.roll_deg.last_update_us);
+            return store_.receiver_for(ModelField::GnssFixLatDeg);
         case SignalKObjectKind::DateTime:
             return newest_source(ModelField::GnssTimestampS, model.gnss.fix.timestamp_s.last_update_us,
                                  ModelField::GnssDateDay, model.gnss.fix.date_day.last_update_us,
@@ -261,7 +266,7 @@ private:
             if (mapped.path && strcmp(mapped.path, signalk_path::SteeringAutopilotState) == 0) {
                 return store_.autopilot_state_source_id();
             }
-            return store_.source_id_for(field);
+            return store_.receiver_for(field);
         }
     }
 

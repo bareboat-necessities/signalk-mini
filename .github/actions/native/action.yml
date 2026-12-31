@@ -10,7 +10,7 @@ runs:
     - shell: bash
       run: |
         apt-get update
-        apt-get install -y --no-install-recommends ca-certificates git cmake g++ ninja-build python3 pkg-config libevent-dev libconfig-dev ccache
+        apt-get install -y --no-install-recommends ca-certificates git cmake g++ ninja-build python3 pkg-config libevent-dev libconfig-dev libcurl4-openssl-dev ccache
         echo "compiler=$(g++ -dumpfullversion)" >> "$GITHUB_OUTPUT"
         echo "CCACHE_DIR=$GITHUB_WORKSPACE/build-cache" >> "$GITHUB_ENV"
         echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"

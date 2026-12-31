@@ -130,7 +130,7 @@ public:
         if (!format_signalk_timestamp_utc(timestamp, sizeof(timestamp))) return;
 
         SignalKDeltaFrame frame(json_, json_capacity);
-        SourceId frame_source_id = 0;
+        ReceiverId frame_source_id;
         // Fields that share a path (latitude and longitude both map to
         // navigation.position) are queued as separate changes; send it once.
         const char* last_path = nullptr;
@@ -139,10 +139,13 @@ public:
         size_t processed = 0;
         const size_t max_changes = static_cast<size_t>(config_.publisher.max_changes_per_tick);
 
-        while (processed < max_changes && store_.changes().pop(change, &slot)) {
+        uint64_t peer = 0;
+        while (processed < max_changes && store_.changes().pop(change, &slot, &peer)) {
+            const ReceiverId receiver{change.source_id, peer};
+            char label[96];
             ++processed;
 
-            const char* source_label = label_for_source(change.source_id);
+            const char* source_label = receiver_label(receiver, label);
             SignalKMappedValue<Real> mapped;
             const bool mapped_ok = change.field != ModelField::AisTargetsObject &&
                                    mapper_.map_change(store_.model(), change, mapped) && mapped.path;
@@ -161,27 +164,29 @@ public:
                 continue;
             }
             const bool lost = change.fix_lost && change.field == ModelField::GnssFixLatDeg;
-            if (lost) mapped.path = signalk_path::NavigationPosition;
+            if (change.unavailable) mapped.path = store_.instrument_path(change.field);
+            else if (lost) mapped.path = signalk_path::NavigationPosition;
             else if (change.fix_lost && change.field != ModelField::GnssFixValid) continue;
             if (change.fix_lost && change.field == ModelField::GnssFixValid) mapped.boolean = false;
-            if (!mapped_ok && !lost) continue;
-            const auto current = store_.source_id_for(change.field);
-            const auto* own = current == change.source_id ? nullptr : store_.source_values().find(mapped.path, change.source_id);
-            if (store_.remote(current) && !own && !change.fix_lost) continue;
-            if (frame.open() && change.source_id == frame_source_id && mapped.path == last_path) continue;
+            if (!mapped_ok && !lost && !change.unavailable) continue;
+            if (mapped.object_kind == SignalKObjectKind::Attitude && !select_attitude(store_, receiver, mapped)) continue;
+            const auto current = store_.receiver_for(change.field);
+            const auto* own = current == receiver ? nullptr : store_.source_values().find(mapped.path, change.source_id, peer);
+            if ((store_.remote(current.source) || (peer && current != receiver)) && !own && !change.fix_lost && !change.unavailable) continue;
+            if (frame.open() && receiver == frame_source_id && mapped.path == last_path) continue;
 
-            if (frame.open() && (change.source_id != frame_source_id || frame.count() >= MaxBatchValues)) flush(sink, frame);
+            if (frame.open() && (receiver != frame_source_id || frame.count() >= MaxBatchValues)) flush(sink, frame);
             if (!frame.open()) {
                 if (!frame.begin(context(), timestamp, source_label)) {
                     ++dropped_publish_count_;
                     continue;
                 }
-                frame_source_id = change.source_id;
+                frame_source_id = receiver;
             }
             // For a multi-source path the model holds whichever source wrote
             // last; send this change's own source value instead.
             last_path = mapped.path;
-            if (lost) {
+            if (lost || change.unavailable) {
                 add_or_split(sink, frame, mapped.path, [](SignalKJsonStreamWriter& out) { return out.append_raw("null"); });
             } else if (change.fix_lost) {
                 add_value(sink, frame, mapped);
@@ -217,20 +222,22 @@ public:
 
         SignalKTypedModelView<Real> view(store_, config_, now_us);
         SignalKDeltaFrame frame(json_, json_capacity);
-        SourceId frame_source_id = 0;
+        ReceiverId frame_source_id;
 
         for (uint16_t position = resume.position; position < SnapshotAisCursorBase; ++position) {
             SignalKMappedValue<Real> mapped;
             if (!view.selected_current_value(static_cast<ModelField>(position), mapped)) continue;
-            if (frame.open() && (mapped.source_id != frame_source_id || frame.count() >= MaxBatchValues)) {
+            const ReceiverId receiver{mapped.source_id, mapped.peer};
+            char label[96];
+            if (frame.open() && (receiver != frame_source_id || frame.count() >= MaxBatchValues)) {
                 if (!flush(sink, frame)) return tracking.refused();
             }
             if (!frame.open()) {
-                if (!frame.begin(context(), timestamp, view.source_label(mapped.source_id))) {
+                if (!frame.begin(context(), timestamp, receiver_label(receiver, label))) {
                     ++dropped_publish_count_;
                     continue;
                 }
-                frame_source_id = mapped.source_id;
+                frame_source_id = receiver;
             }
             tracking.enter(position);
             if (!add_value(sink, frame, mapped)) return tracking.refused();
@@ -272,6 +279,14 @@ private:
         return config_.identity.self && config_.identity.self[0]
             ? config_.identity.self
             : "vessels.urn:mrn:signalk:uuid:00000000-0000-4000-8000-000000000001";
+    }
+
+    const char* receiver_label(ReceiverId id, char (&buffer)[96]) const {
+        const char* base = label_for_source(id.source);
+        if (!id.peer) return base;
+        snprintf(buffer, sizeof(buffer), "%.72s-%llu", base ? base : "signalk-mini",
+                 static_cast<unsigned long long>(id.peer));
+        return buffer;
     }
 
     const char* label_for_source(SourceId source_id) const {
@@ -518,15 +533,15 @@ private:
                        out.append_raw(",\"longitude\":") && out.append_real(target.longitude_deg.value) &&
                        out.append_char('}');
             })) return false;
-        if (live && target.speed_over_ground_kn.valid &&
+        if (live && target.local_speed() &&
             !add("navigation.speedOverGround", [&](SignalKJsonStreamWriter& out) {
                 return out.append_real(knots_to_mps<Real>(target.speed_over_ground_kn.value));
             })) return false;
-        if (live && target.course_over_ground_deg.valid &&
+        if (live && target.local_course() &&
             !add("navigation.courseOverGroundTrue", [&](SignalKJsonStreamWriter& out) {
                 return out.append_real(deg_to_rad<Real>(target.course_over_ground_deg.value));
             })) return false;
-        if (live && target.true_heading_deg.valid &&
+        if (live && target.local_heading() &&
             !add("navigation.headingTrue", [&](SignalKJsonStreamWriter& out) {
                 return out.append_real(deg_to_rad<Real>(target.true_heading_deg.value));
             })) return false;

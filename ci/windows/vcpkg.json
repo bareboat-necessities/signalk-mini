@@ -1,4 +1,10 @@
 {
   "builtin-baseline": "8e3f3fc6a0705eb7777a9cad1260ca1daf317370",
-  "dependencies": ["libconfig", "libevent"]
+  "dependencies": ["libconfig", "libevent"],
+  "features": {
+    "client": {
+      "description": "Exercise the optional native Signal K client",
+      "dependencies": [{ "name": "curl", "features": ["websockets"] }]
+    }
+  }
 }

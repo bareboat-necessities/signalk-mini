@@ -34,6 +34,7 @@ struct SignalKMappedValue {
     SignalKMappedValueKind kind = SignalKMappedValueKind::Number;
     SignalKObjectKind object_kind = SignalKObjectKind::None;
     bool include_ais_navigation = true;
+    bool include_pitch = true, include_roll = true;
     Real number{};
     // Set for latitude/longitude values; `coordinate` keeps full double precision
     // and takes precedence over `number` when serializing.
@@ -42,8 +43,25 @@ struct SignalKMappedValue {
     bool boolean = false;
     const char* text = nullptr;
     SourceId source_id = 0;
+    uint64_t peer = 0;
     uint64_t last_update_us = 0;
 };
+
+// A composite value carries one receiver identity. Never attribute a second
+// receiver's pitch or roll (including receive-only data) to that identity.
+template<typename Real>
+bool select_attitude(const ModelStore<Real>& store, ReceiverId receiver, SignalKMappedValue<Real>& value) {
+    const auto& imu = store.model().ins.imu;
+    auto matches = [&](ModelField field) {
+        return !store.has_value(field) || (!store.disconnected(field) && store.receiver_for(field) == receiver);
+    };
+    value.include_pitch = imu.pitch_deg.valid && matches(ModelField::ImuPitchDeg);
+    value.include_roll = imu.roll_deg.valid && matches(ModelField::ImuRollDeg);
+    value.last_update_us = value.include_pitch ? imu.pitch_deg.last_update_us : 0;
+    if (value.include_roll && imu.roll_deg.last_update_us > value.last_update_us)
+        value.last_update_us = imu.roll_deg.last_update_us;
+    return value.include_pitch || value.include_roll;
+}
 
 inline const char* signalk_gnss_method_quality(int32_t quality) {
     switch (quality) {
@@ -133,6 +151,8 @@ public:
         case ModelField::ImuRollDeg: return map_object_if(model.ins.imu.pitch_deg.valid || model.ins.imu.roll_deg.valid, latest_timestamp(model.ins.imu.pitch_deg.last_update_us, model.ins.imu.roll_deg.last_update_us), signalk_path::NavigationAttitude, SignalKObjectKind::Attitude, out);
         case ModelField::WindApparentDirectionDeg: return map_number(model.wind.apparent.direction_deg, signalk_path::EnvironmentWindAngleApparent, out, UnitTransform::DegToRad);
         case ModelField::WindApparentSpeedKn: return map_number(model.wind.apparent.speed_kn, signalk_path::EnvironmentWindSpeedApparent, out, UnitTransform::KnotsToMps);
+        case ModelField::ImuRateOfTurnDegS: return map_number(model.ins.imu.heading_rate_lowpass_deg_s, signalk_path::NavigationRateOfTurn, out, UnitTransform::DegToRad);
+        case ModelField::WindTrueAngleDeg: return map_number(model.wind.true_angle_deg, signalk_path::EnvironmentWindAngleTrueWater, out, UnitTransform::DegToRad);
         case ModelField::WindTrueDirectionDeg: return map_number(model.wind.truewind.direction_deg, signalk_path::EnvironmentWindDirectionTrue, out, UnitTransform::DegToRad);
         case ModelField::WindTrueDirectionMagneticDeg: return map_number(model.wind.truewind.direction_magnetic_deg, signalk_path::EnvironmentWindDirectionMagnetic, out, UnitTransform::DegToRad);
         case ModelField::WindTrueSpeedKn: return map_number(model.wind.truewind.speed_kn, signalk_path::EnvironmentWindSpeedTrue, out, UnitTransform::KnotsToMps);

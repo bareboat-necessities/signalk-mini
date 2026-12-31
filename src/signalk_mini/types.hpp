@@ -5,6 +5,16 @@
 namespace signalk_mini {
 
 using SourceId = uint8_t;
+// The connector remains the public source. A nonzero peer identifies one
+// session, datagram sender or device on that connector.
+struct ReceiverId {
+    SourceId source;
+    uint64_t peer;
+    constexpr ReceiverId(SourceId id = 0, uint64_t key = 0) : source(id), peer(key) {}
+    constexpr bool operator==(ReceiverId other) const { return source == other.source && peer == other.peer; }
+    constexpr bool operator!=(ReceiverId other) const { return !(*this == other); }
+};
+
 static constexpr SourceId FirstConnectorSourceId = 10;
 static constexpr uint8_t MaxConnectorSourceCount = 245;
 
@@ -167,6 +177,8 @@ enum class ModelField : uint16_t {
     NotificationEvent,
     NotificationEventLog,
 
+    WindTrueAngleDeg,
+    ImuRateOfTurnDegS,
     Count,
 };
 

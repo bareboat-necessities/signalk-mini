@@ -3,10 +3,12 @@
 #include <cmath>
 #include <map>
 #include <string>
+#include <type_traits>
 #include <gpsd.hpp>
 #include "model_store.hpp"
 #include "source_value_recorder.hpp"
 #include "signalk_paths.hpp"
+#include "signalk_mapper.hpp"
 #include "units.hpp"
 
 namespace signalk_mini {
@@ -25,13 +27,12 @@ public:
     const std::string& self() const { return self_; }
     const std::string& label(SourceId id) const {
         static const std::string none;
-        for (const auto& entry : sources_) if (entry.second == id) return entry.first;
+        for (const auto& entry : sources_) if (entry.second.id == id) return entry.second.label;
         return none;
     }
     uint64_t rejected() const { return rejected_; }
     void disconnected(uint64_t now) {
-        if (auto* nav = store_.navigation())
-            for (const auto& entry : sources_) nav->connection(entry.second, LinkState::Disconnected, now);
+        for (const auto& entry : sources_) store_.disconnect(entry.second.id, now);
     }
 
     bool initial(const std::string& json, uint64_t now, int64_t utc) {
@@ -39,6 +40,8 @@ public:
         if (deserializeJson(root, json) || !root["vessels"].is<JsonObjectConst>()) return false;
         self_ = vessel(root["self"] | "");
         if (self_.empty()) return false;
+        const JsonVariantConst mmsi = root["vessels"][self_]["mmsi"];
+        own_mmsi_ = mmsi.is<JsonObjectConst>() ? mmsi["value"].as<int32_t>() : mmsi.as<int32_t>();
         for (JsonPairConst v : root["vessels"].as<JsonObjectConst>()) {
             const std::string context = vessel(v.key().c_str());
             const char* measured = v.value()["navigation"]["datetime"]["value"].as<const char*>();
@@ -61,10 +64,15 @@ public:
         if (self_.empty() || context.empty()) return false;
         for (JsonObjectConst update : root["updates"].as<JsonArrayConst>()) {
             const char* source = update["$source"] | (update["source"]["label"] | "remote");
+            std::string suffix;
+            if (!update["$source"].is<const char*>()) {
+                const auto device = update["source"]["src"];
+                if (!device.isNull()) suffix = ":" + device.as<std::string>();
+            }
             const char* time = update["timestamp"].as<const char*>();
             for (JsonObjectConst item : update["values"].as<JsonArrayConst>()) {
                 if (!item["value"].is<JsonVariantConst>() || !item["path"].is<const char*>()) continue;
-                apply(context, item["path"].as<const char*>(), item["value"], source, time, now, utc);
+                apply(context, item["path"].as<const char*>(), item["value"], source, time, now, utc, suffix);
             }
         }
         return true;
@@ -76,7 +84,10 @@ private:
     unsigned limit_;
     uint64_t rejected_ = 0;
     std::string self_;
-    std::map<std::string, SourceId> sources_;
+    int32_t own_mmsi_ = 0;
+    struct RemoteSource { SourceId id; std::string label; };
+    // Keep the label and optional device separate even if either contains a colon.
+    std::map<std::pair<std::string, std::string>, RemoteSource> sources_;
 
     static std::string vessel(std::string context) {
         return context.compare(0, 8, "vessels.") == 0 ? context.substr(8) : context;
@@ -101,10 +112,11 @@ private:
         }
         for (JsonPairConst part : node.as<JsonObjectConst>()) {
             const std::string key = part.key().c_str();
-            if (key == "name" && context != self_ && path.empty()) {
-                apply(context, key, part.value(), "remote", nullptr, now, utc);
-            } else if (part.value().is<JsonObjectConst>()) {
-                walk(part.value(), context, path.empty() ? key : path + "." + key, now, utc, stale);
+            const auto child = path.empty() ? key : path + "." + key;
+            if (part.value().is<JsonObjectConst>()) {
+                walk(part.value(), context, child, now, utc, stale);
+            } else if (context != self_ && traffic_field(child) != Field::Count) {
+                apply(context, child, part.value(), "remote", nullptr, now, utc);
             }
         }
     }
@@ -114,7 +126,41 @@ private:
         return std::abs(value["latitude"].as<double>()) <= 90 && std::abs(value["longitude"].as<double>()) <= 180;
     }
 
-    void traffic(const std::string& context, const std::string& path, JsonVariantConst value, SourceId id, uint64_t now) {
+    using Field = ship_data_model::AisField;
+    static Field traffic_field(const std::string& path) {
+        using namespace signalk_path;
+        if (path == NavigationPosition) return Field::Position;
+        if (path == NavigationSpeedOverGround) return Field::Speed;
+        if (path == NavigationCourseOverGroundTrue) return Field::Course;
+        if (path == NavigationHeadingTrue) return Field::Heading;
+        if (path == NavigationRateOfTurn) return Field::Turn;
+        if (path == "navigation.state" || path == "navigation.status") return Field::Status;
+        if (path == "name") return Field::Name;
+        if (path == "communication.callsignVhf" || path == "callsignVhf") return Field::CallSign;
+        if (path == "navigation.destination.commonName" || path == "navigation.destination") return Field::Destination;
+        if (path == "design.aisShipType" || path == "design.aisShipType.id") return Field::ShipType;
+        if (path == "design.length" || path == "design.length.overall") return Field::Length;
+        if (path == "design.beam") return Field::Beam;
+        if (path == "sensors.ais.class" || path == "ais.class") return Field::Class;
+        if (path == "sensors.ais.type" || path == "ais.type") return Field::Special;
+        return Field::Count;
+    }
+
+    static int status_code(JsonVariantConst value) {
+        if (value.is<int>()) return value.as<int>();
+        constexpr const char* names[] = {
+            "under way using engine", "at anchor", "not under command", "restricted manoeuverability",
+            "constrained by her draught", "moored", "aground", "engaged in fishing", "under way sailing"
+        };
+        for (int i = 0; i < 9; ++i) if (value == names[i]) return i;
+        if (value == "restricted manoeuvrability" || value == "restricted maneuverability") return 3;
+        if (value == "under way" || value == "motoring") return 0;
+        if (value == "sailing") return 8;
+        return -1;
+    }
+
+    void traffic(const std::string& context, const std::string& path, JsonVariantConst value,
+                 SourceId id, uint64_t now, int64_t measured) {
         constexpr char prefix[] = "urn:mrn:imo:mmsi:";
         if (context.size() != sizeof(prefix)-1+9 || context.compare(0, sizeof(prefix)-1, prefix)) return;
         int32_t mmsi = 0;
@@ -122,52 +168,132 @@ private:
             if (context[i] < '0' || context[i] > '9') return;
             mmsi = mmsi*10 + context[i]-'0';
         }
-        const bool position = path == signalk_path::NavigationPosition;
-        const bool name = path == "name" || path.empty();
-        if (!mmsi || (!name && !position)) return;
-        if (path.empty()) value = value["name"];
-        if (position && !value.isNull() && !coordinates(value)) return;
-        auto& table = store_.model().ais.targets;
-        auto& target = table.touch(mmsi, now);
-        target.input_id = id;
-        target.source.value = ship_data_model::SensorSource::signalk;
-        if (position) {
-            target.position_input_id = id;
-            target.stale = value.isNull();
-            if (target.stale) target.latitude_deg.valid = target.longitude_deg.valid = false;
-            else {
-                target.latitude_deg.set(value["latitude"].as<double>(), now);
-                target.longitude_deg.set(value["longitude"].as<double>(), now);
-                target.last_position_update_us = now;
+        auto& ais = store_.model().ais;
+        if (!mmsi || mmsi == own_mmsi_ || (ais.own_vessel.mmsi.valid && ais.own_vessel.mmsi.value == mmsi)) return;
+        if (path.empty()) {
+            for (JsonPairConst part : value.as<JsonObjectConst>())
+                traffic(context, part.key().c_str(), part.value(), id, now, measured);
+            return;
+        }
+        const Field field = traffic_field(path);
+        if (field == Field::Count) return;
+        if (value.is<JsonObjectConst>()) {
+            const char* key = field == Field::Length ? "overall" : field == Field::ShipType ? "id" :
+                              field == Field::Destination ? "commonName" : nullptr;
+            if (key) {
+                if (!value[key].is<JsonVariantConst>()) return;
+                value = value[key];
             }
-        } else {
-            target.name_input_id = id;
-            snprintf(target.vessel_name, sizeof(target.vessel_name), "%s", value | "");
-            target.last_static_update_us = now;
+        }
+        const auto i = static_cast<size_t>(field);
+        auto& table = ais.targets;
+        const auto slot = table.find(mmsi);
+        const bool clear = value.isNull();
+        if (slot >= 0) {
+            const auto& old = table.targets[slot];
+            if (clear && (!old.remote(field) || old.remote_id[i] != id)) return;
+            if (measured >= 0 && old.utc_us[i] > measured) { ++rejected_; return; }
+        } else if (clear) return;
+
+        const double number = value.as<double>();
+        const char* text = value | "";
+        const int status = field == Field::Status ? status_code(value) : -1;
+        if (!clear) {
+            switch (field) {
+            case Field::Position: if (!coordinates(value)) return; break;
+            case Field::Name: case Field::CallSign: case Field::Destination:
+                if (!value.is<const char*>()) return;
+                break;
+            case Field::Class: if (value != "A" && value != "B") return; break;
+            case Field::Special:
+                if (value != "AtoN" && value != "baseStation" && value != "SAR" && value != "vessel") return;
+                break;
+            case Field::Status: if (status < 0 || status > 15) return; break;
+            case Field::ShipType: if (!value.is<int>() || number <= 0 || number > 99) return; break;
+            default:
+                if (!value.is<double>() || !std::isfinite(number) ||
+                    (field != Field::Turn && number < 0) ||
+                    ((field == Field::Heading || field == Field::Course) && number >= 2*pi_v<double>())) return;
+                break;
+            }
+        }
+
+        auto& t = table.touch(mmsi, now);
+        t.input_id = id;
+        t.source.value = ship_data_model::SensorSource::signalk;
+        t.remote_mask |= 1u << i;
+        t.remote_id[i] = id;
+        if (measured >= 0) t.utc_us[i] = measured;
+        auto set = [&](auto& stamp, auto v) {
+            if (clear) stamp.valid = false;
+            else stamp.set(v, now);
+        };
+        constexpr double degrees = 180 / pi_v<double>();
+        switch (field) {
+        case Field::Position:
+            t.position_input_id = id;
+            t.stale = clear;
+            set(t.latitude_deg, value["latitude"].as<double>());
+            set(t.longitude_deg, value["longitude"].as<double>());
+            if (!clear) t.last_position_update_us = now;
+            break;
+        case Field::Speed: set(t.speed_over_ground_kn, number * 3600 / 1852); break;
+        case Field::Course: set(t.course_over_ground_deg, number * degrees); break;
+        case Field::Heading: set(t.true_heading_deg, number * degrees); break;
+        case Field::Turn: set(t.rate_of_turn_deg_min, number * degrees * 60); break;
+        case Field::Status: set(t.navigation_status, status); break;
+        case Field::Length: set(t.length_m, number); break;
+        case Field::Beam: set(t.beam_m, number); break;
+        case Field::ShipType: set(t.ship_type, value.as<int>()); break;
+        case Field::Name:
+            t.name_input_id = id;
+            snprintf(t.vessel_name, sizeof(t.vessel_name), "%s", text);
+            break;
+        case Field::CallSign: snprintf(t.call_sign, sizeof(t.call_sign), "%s", text); break;
+        case Field::Destination: snprintf(t.destination, sizeof(t.destination), "%s", text); break;
+        case Field::Class: t.class_known = !clear; t.class_b = value == "B"; break;
+        case Field::Special:
+            t.special_known = !clear;
+            t.base_station = value == "baseStation";
+            t.aid_to_navigation = value == "AtoN";
+            t.sar_aircraft = value == "SAR";
+            break;
+        case Field::Count: return;
+        }
+        if (!clear) {
+            if (field <= Field::Status) t.last_dynamic_update_us = now;
+            else t.last_static_update_us = now;
         }
         table.notify(ship_data_model::AisEvent::Updated, mmsi, now);
-        store_.mark_changed(ModelField::AisTargetsObject,id,now);
+        store_.mark_changed(ModelField::AisTargetsObject, id, now);
     }
 
     void preserve_local(ModelField field, uint64_t receipt) {
         const auto id = store_.source_id_for(field);
         if (store_.pending_change_count() && store_.has_value(field) && !store_.remote(id))
-            SourceValueRecorder<Real>(store_).remember(field, id, receipt);
+            SourceValueRecorder<Real>(store_).remember(field, store_.receiver_for(field), receipt);
     }
 
     void apply(const std::string& context, const std::string& path, JsonVariantConst value,
-               const char* source, const char* time, uint64_t now, int64_t utc) {
+               const char* source, const char* time, uint64_t now, int64_t utc,
+               const std::string& suffix = {}) {
         using namespace signalk_path;
         if (time && !fresh(time,utc)) { ++rejected_; return; }
-        auto it = sources_.find(source);
+        if (strlen(source) + suffix.size() > 127) { ++rejected_; return; }
+        const auto key = std::make_pair(std::string(source), suffix);
+        auto it = sources_.find(key);
         if (it == sources_.end()) {
             if (sources_.size() >= limit_) { ++rejected_; return; }
-            it = sources_.emplace(source, static_cast<SourceId>(first_ + sources_.size())).first;
-            store_.receive_only(it->second);
+            const auto next = static_cast<SourceId>(first_ + sources_.size());
+            it = sources_.emplace(key, RemoteSource{next, source + suffix}).first;
+            store_.receive_only(next);
         }
-        const auto id = it->second;
-        if (auto* nav = store_.navigation()) nav->connection(id, LinkState::Connected, now);
-        if (context != self_) return traffic(context,path,value,id,now);
+        const auto id = it->second.id;
+        if (context != self_) return traffic(context,path,value,id,now,time ? epoch(time) : -1);
+        if (auto* nav = store_.navigation()) {
+            if (!nav->admit(id)) { ++rejected_; return; }
+            nav->connection(id, LinkState::Connected, now);
+        }
         auto& model = store_.model();
         auto& fix = model.gnss.fix;
         if (path == NavigationPosition || path == NavigationGnssFixValid) {
@@ -194,6 +320,7 @@ private:
             return;
         }
         auto scalar = [&](auto& stamp, ModelField field, Quantity q, double scale) {
+            using T = decltype(stamp.value);
             preserve_local(field, stamp.last_update_us);
             if (value.isNull()) {
                 if (auto* nav = store_.navigation()) nav->invalidate(id,q,now);
@@ -201,12 +328,52 @@ private:
                 stamp.valid = false;
             } else {
                 if (!value.is<double>() || !std::isfinite(value.as<double>()*scale)) return;
-                stamp.set(static_cast<Real>(value.as<double>()*scale),now);
+                if constexpr (std::is_integral<T>::value) {
+                    if (!value.is<T>() || value.as<T>() < 0) return;
+                }
+                double sample = value.as<double>() * scale;
+                if (q == Quantity::ApparentWindDeg || q == Quantity::TrueWindAngleDeg)
+                    sample = std::remainder(sample, 360.0);
+                if (q == Quantity::TrueWindDirectionDeg || q == Quantity::TrueWindDirectionMagneticDeg)
+                    sample = std::fmod(std::fmod(sample, 360.0) + 360.0, 360.0);
+                stamp.set(static_cast<T>(sample), now);
             }
             store_.mark_changed(field,id,now);
         };
         constexpr double deg = 180 / pi_v<double>(), kn = 3600.0 / 1852;
-        if (path == NavigationSpeedOverGround) scalar(fix.speed_kn, ModelField::GnssSpeedKn, Quantity::SpeedOverGroundKn, kn);
+        if (path == NavigationAttitude) {
+            const auto attitude = value;
+            if (attitude.isNull() || attitude["roll"].is<JsonVariantConst>()) {
+                value = attitude["roll"];
+                scalar(model.ins.imu.roll_deg, ModelField::ImuRollDeg, Quantity::RollDeg, deg);
+            }
+            if (attitude.isNull() || attitude["pitch"].is<JsonVariantConst>()) {
+                value = attitude["pitch"];
+                scalar(model.ins.imu.pitch_deg, ModelField::ImuPitchDeg, Quantity::PitchDeg, deg);
+            }
+        }
+        else if (path == NavigationMagneticVariation) scalar(model.ins.imu.magnetic_variation_deg, ModelField::ImuMagneticVariationDeg, Quantity::MagneticVariationDeg, deg);
+        else if (path == NavigationMagneticDeviation) scalar(model.ins.imu.magnetic_deviation_deg, ModelField::ImuMagneticDeviationDeg, Quantity::MagneticDeviationDeg, deg);
+        else if (path == NavigationRateOfTurn) scalar(model.ins.imu.heading_rate_lowpass_deg_s, ModelField::ImuRateOfTurnDegS, Quantity::RateOfTurnDegS, deg);
+        else if (path == NavigationVerticalSpeed) scalar(fix.vertical_speed_m_s, ModelField::GnssVerticalSpeedMs, Quantity::VerticalSpeedMs, 1);
+        else if (path == NavigationGnssHorizontalDilution) scalar(fix.hdop, ModelField::GnssHdop, Quantity::Hdop, 1);
+        else if (path == NavigationGnssSatellites) scalar(fix.satellites_used, ModelField::GnssSatellitesUsed, Quantity::SatellitesUsed, 1);
+        else if (path == NavigationGnssMethodQuality) {
+            if (!value.is<const char*>()) {
+                scalar(fix.fix_quality, ModelField::GnssFixQuality, Quantity::FixQuality, 1);
+                return;
+            }
+            for (int code = 0; code <= 8; ++code) {
+                if (value != signalk_gnss_method_quality(code)) continue;
+                fix.fix_quality.set(code, now);
+                store_.mark_changed(ModelField::GnssFixQuality, id, now);
+                break;
+            }
+        }
+        else if (path == NavigationGnssFixType) scalar(fix.fix_type, ModelField::GnssFixType, Quantity::FixType, 1);
+        else if (path == EnvironmentWindAngleTrueWater) scalar(model.wind.true_angle_deg, ModelField::WindTrueAngleDeg, Quantity::TrueWindAngleDeg, deg);
+        else if (path == EnvironmentWindDirectionMagnetic) scalar(model.wind.truewind.direction_magnetic_deg, ModelField::WindTrueDirectionMagneticDeg, Quantity::TrueWindDirectionMagneticDeg, deg);
+        else if (path == NavigationSpeedOverGround) scalar(fix.speed_kn, ModelField::GnssSpeedKn, Quantity::SpeedOverGroundKn, kn);
         else if (path == NavigationCourseOverGroundTrue) scalar(fix.track_deg, ModelField::GnssTrackDeg, Quantity::CourseTrueDeg, deg);
         else if (path == NavigationSpeedThroughWater) scalar(model.sea.speed_kn, ModelField::SeaSpeedKn, Quantity::SpeedThroughWaterKn, kn);
         else if (path == NavigationHeadingTrue) scalar(model.ins.imu.heading_true_deg, ModelField::ImuHeadingTrueDeg, Quantity::HeadingTrueDeg, deg);

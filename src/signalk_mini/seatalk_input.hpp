@@ -22,7 +22,7 @@ public:
 
     bool feed_datagram(const uint8_t* bytes,
                        size_t length,
-                       SourceId source_id,
+                       ReceiverId source_id,
                        uint64_t now_us,
                        ship_data_model::SensorSource source = ship_data_model::SensorSource::serial) {
         const uint32_t before = receiver_.decoded_count();
@@ -33,9 +33,13 @@ public:
 
     bool feed_octets(const uint8_t* bytes,
                      size_t length,
-                     SourceId source_id,
+                     ReceiverId source_id,
                      uint64_t now_us,
                      ship_data_model::SensorSource source = ship_data_model::SensorSource::serial) {
+        if (source_id != stream_) {
+            reset_stream();
+            stream_ = source_id;
+        }
         reset_stream_after_gap(now_us);
         last_stream_octets_us_ = now_us;
 
@@ -57,13 +61,14 @@ private:
         if (now_us >= last_stream_octets_us_ && now_us - last_stream_octets_us_ > stream_gap_timeout_us_) receiver_.reset_stream();
     }
 
-    void mark_changed_if_decoded(uint32_t before, SourceId source_id, uint64_t now_us) {
+    void mark_changed_if_decoded(uint32_t before, ReceiverId source_id, uint64_t now_us) {
         if (receiver_.decoded_count() == before) return;
         mark_seatalk_changes(store_, receiver_.last_decoded(), source_id, now_us);
     }
 
     ModelStore<Real, QueueCapacity>& store_;
     seatalk::SeaTalkReceiver<Real> receiver_;
+    ReceiverId stream_;
     uint64_t last_stream_octets_us_ = 0;
     uint64_t stream_gap_timeout_us_ = 500000;
 };

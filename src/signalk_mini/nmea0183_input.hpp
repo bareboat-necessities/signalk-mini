@@ -15,7 +15,7 @@ namespace signalk_mini {
 enum class NmeaSentenceId : uint16_t {
     Unknown = 0,
     R00, RMC, GGA, GLL, GNS, ZDA, VTG, GSA, GFA, GSV,
-    HDT, HDM, HDG, XDR,
+    HDT, HDM, HDG, XDR, ROT,
     MWV, MWD, VWR, VWT, MDA,
     DBT, DPT, DBK, DBS, MTW, VBW, VHW, VPW, LWY, VDR, CUR,
     RPM, RSA, VLW,
@@ -56,6 +56,7 @@ inline NmeaSentenceId classify_nmea_sentence_id(const nmea0183_connector::NmeaSe
     case nmea_sentence_code('H','D','T'): return NmeaSentenceId::HDT;
     case nmea_sentence_code('H','D','M'): return NmeaSentenceId::HDM;
     case nmea_sentence_code('H','D','G'): return NmeaSentenceId::HDG;
+    case nmea_sentence_code('R','O','T'): return NmeaSentenceId::ROT;
     case nmea_sentence_code('X','D','R'): return NmeaSentenceId::XDR;
     case nmea_sentence_code('M','W','V'): return NmeaSentenceId::MWV;
     case nmea_sentence_code('M','W','D'): return NmeaSentenceId::MWD;
@@ -154,15 +155,19 @@ class Nmea0183Input {
 public:
     explicit Nmea0183Input(ModelStore<Real>& store) : store_(store) {}
 
-    void disconnect(SourceId id, uint64_t peer = 0) { rx_.disconnect_stream(id, peer); }
+    void disconnect(SourceId id, uint64_t peer = 0, uint64_t now = 0) {
+        rx_.disconnect_stream(id, peer);
+        store_.disconnect({id, peer}, now);
+    }
 
     bool feed_line(const char* line,
-                   SourceId source_id,
+                   SourceId connector,
                    uint64_t now_us,
                    bool validate_checksum = true,
                    ship_data_model::SensorSource source = ship_data_model::SensorSource::serial,
                    uint64_t peer = 0) {
-        rx_.select_stream(source_id, peer);
+        const ReceiverId source_id{connector, peer};
+        rx_.select_stream(connector, peer);
         const nmea0183_connector::NmeaTokenizeResult tokens = nmea0183_connector::tokenize_nmea_line(line);
         const nmea0183_connector::NmeaToken* token = tokens.first_sentence();
         auto invalid = [&] {
@@ -175,24 +180,37 @@ public:
         if (!parser_.parse_span(token->text, sentence, validate_checksum)) return invalid();
 
         const NmeaSentenceId sentence_id = classify_nmea_sentence_id(sentence);
+        auto* nav = store_.navigation();
+        if (nav && !nav->admit(source_id)) return false;
+        auto apply = [&] {
+            if (!rx_.apply_sentence(sentence, store_.model(), now_us, source)) return false;
+            // Native callers can resume a retained receiver without a transport callback.
+            if (nav && !peer && nav->status(source_id).connection == LinkState::Disconnected)
+                nav->connection(source_id, LinkState::Connected, now_us);
+            return true;
+        };
         if ((sentence_id >= NmeaSentenceId::RMC && sentence_id <= NmeaSentenceId::GSA) ||
             nmea_sentence_code(sentence) == nmea_sentence_code('R','M','A')) {
             const auto before = store_.model().gnss.fix;
-            if (!rx_.apply_sentence(sentence, store_.model(), now_us, source)) return invalid();
-            if (store_.commit_fix(before, source_id, now_us) && sentence_id == NmeaSentenceId::GSA)
+            if (!apply()) return invalid();
+            if (store_.commit_fix(before, source_id, now_us, sentence_id == NmeaSentenceId::VTG) && sentence_id == NmeaSentenceId::GSA)
                 mark_changed_from_sentence(sentence_id, sentence, source_id, now_us);
             return true;
         }
         const bool magnetic_heading_only = sentence_id == NmeaSentenceId::HDM || sentence_id == NmeaSentenceId::HDG;
-        const auto previous_heading_deg = store_.model().ins.imu.heading_deg;
+        const auto& imu = store_.model().ins.imu;
+        const auto previous_heading_deg = imu.heading_deg;
+        const auto deviation = imu.magnetic_deviation_deg.revision;
+        const auto variation = imu.magnetic_variation_deg.revision;
+        const auto pitch = imu.pitch_deg.revision;
+        const auto roll = imu.roll_deg.revision;
         const uint32_t sky_view_sequence_before = store_.model().gnss.sky_view.sequence;
 
         const auto safety_before = store_.model().ais.safety_text.mmsi.revision;
         const auto own_before = store_.model().ais.own_vessel.mmsi;
         const auto targets_before = store_.model().ais.targets.sequence;
         const uint32_t decoded_before = rx_.seatalk_receiver().decoded_count();
-        const bool applied = rx_.apply_sentence(sentence, store_.model(), now_us, source);
-        if (!applied) return invalid();
+        if (!apply()) return invalid();
 
         // A fragment or a position report need not contain any safety data.
         // Announcing an absent safety object makes the REST snapshot unwritable.
@@ -207,7 +225,17 @@ public:
             store_.model().ins.imu.heading_deg = previous_heading_deg;
         }
 
-        if (rx_.seatalk_receiver().decoded_count() != decoded_before) {
+        if (sentence_id == NmeaSentenceId::HDG) {
+            mark(ModelField::ImuHeadingMagneticDeg, source_id, now_us);
+            if (imu.magnetic_deviation_deg.revision != deviation) mark(ModelField::ImuMagneticDeviationDeg, source_id, now_us);
+            if (imu.magnetic_variation_deg.revision != variation) {
+                mark(ModelField::ImuMagneticVariationDeg, source_id, now_us);
+                mark(ModelField::GnssDeclinationDeg, source_id, now_us);
+            }
+        } else if (sentence_id == NmeaSentenceId::XDR) {
+            if (imu.pitch_deg.revision != pitch) mark(ModelField::ImuPitchDeg, source_id, now_us);
+            if (imu.roll_deg.revision != roll) mark(ModelField::ImuRollDeg, source_id, now_us);
+        } else if (rx_.seatalk_receiver().decoded_count() != decoded_before) {
             mark_seatalk_changes(store_, rx_.seatalk_receiver().last_decoded(), source_id, now_us);
         } else if (sentence_id != NmeaSentenceId::GSV || store_.model().gnss.sky_view.sequence != sky_view_sequence_before) {
             mark_changed_from_sentence(sentence_id, sentence, source_id, now_us);
@@ -221,31 +249,31 @@ public:
     const seatalk::SeaTalkReceiver<Real>& seatalk_receiver() const { return rx_.seatalk_receiver(); }
 
 private:
-    void mark(ModelField field, SourceId source_id, uint64_t now_us) { store_.mark_changed(field, source_id, now_us); }
+    void mark(ModelField field, ReceiverId source_id, uint64_t now_us) { store_.mark_changed(field, source_id, now_us); }
 
-    void mark_route_course(SourceId source_id, uint64_t now_us) {
+    void mark_route_course(ReceiverId source_id, uint64_t now_us) {
         mark(ModelField::RouteApbXteNmi, source_id, now_us); mark(ModelField::RouteApbOriginToDestinationBearingDeg, source_id, now_us); mark(ModelField::RouteApbPresentToDestinationBearingDeg, source_id, now_us);
         mark(ModelField::RouteApbHeadingToSteerDeg, source_id, now_us); mark(ModelField::RouteApbArrivalCircleEntered, source_id, now_us); mark(ModelField::RouteApbPerpendicularPassed, source_id, now_us); mark(ModelField::RouteApbDestinationId, source_id, now_us);
     }
-    void mark_rmb(SourceId source_id, uint64_t now_us) {
+    void mark_rmb(ReceiverId source_id, uint64_t now_us) {
         mark(ModelField::RouteRmbXteNmi, source_id, now_us); mark(ModelField::RouteRmbDestinationLatDeg, source_id, now_us); mark(ModelField::RouteRmbDestinationLonDeg, source_id, now_us);
         mark(ModelField::RouteRmbRangeNmi, source_id, now_us); mark(ModelField::RouteRmbBearingDeg, source_id, now_us); mark(ModelField::RouteRmbClosingVelocityKn, source_id, now_us); mark(ModelField::RouteRmbArrived, source_id, now_us); mark(ModelField::RouteRmbDestinationId, source_id, now_us);
     }
-    void mark_waypoint(SourceId source_id, uint64_t now_us) {
+    void mark_waypoint(ReceiverId source_id, uint64_t now_us) {
         mark(ModelField::RouteWaypointUtcTimeS, source_id, now_us); mark(ModelField::RouteWaypointLatDeg, source_id, now_us); mark(ModelField::RouteWaypointLonDeg, source_id, now_us);
         mark(ModelField::RouteWaypointBearingTrueDeg, source_id, now_us); mark(ModelField::RouteWaypointBearingMagneticDeg, source_id, now_us); mark(ModelField::RouteWaypointDistanceNmi, source_id, now_us); mark(ModelField::RouteWaypointToId, source_id, now_us); mark(ModelField::RouteWaypointFromId, source_id, now_us);
     }
-    void mark_waypoint_arrival(SourceId source_id, uint64_t now_us) {
+    void mark_waypoint_arrival(ReceiverId source_id, uint64_t now_us) {
         mark(ModelField::RouteWaypointArrivalCircleEntered, source_id, now_us); mark(ModelField::RouteWaypointPerpendicularPassed, source_id, now_us); mark(ModelField::RouteWaypointArrivalRadiusNmi, source_id, now_us); mark(ModelField::RouteWaypointArrivalId, source_id, now_us);
     }
-    void mark_current(SourceId source_id, uint64_t now_us) { mark(ModelField::SeaCurrentDirectionDeg, source_id, now_us); mark(ModelField::SeaCurrentDirectionMagneticDeg, source_id, now_us); mark(ModelField::SeaCurrentSpeedKn, source_id, now_us); }
-    void mark_trawl(SourceId source_id, uint64_t now_us) {
+    void mark_current(ReceiverId source_id, uint64_t now_us) { mark(ModelField::SeaCurrentDirectionDeg, source_id, now_us); mark(ModelField::SeaCurrentDirectionMagneticDeg, source_id, now_us); mark(ModelField::SeaCurrentSpeedKn, source_id, now_us); }
+    void mark_trawl(ReceiverId source_id, uint64_t now_us) {
         mark(ModelField::TrawlHeadropeToFootropeM, source_id, now_us); mark(ModelField::TrawlHeadropeToBottomM, source_id, now_us); mark(ModelField::TrawlDoorCenterlineOffsetM, source_id, now_us); mark(ModelField::TrawlDoorAlongCenterlineM, source_id, now_us);
         mark(ModelField::TrawlCartesianCenterlineOffsetM, source_id, now_us); mark(ModelField::TrawlCartesianAlongCenterlineM, source_id, now_us); mark(ModelField::TrawlDepthBelowSurfaceM, source_id, now_us); mark(ModelField::TrawlRelativeRangeM, source_id, now_us); mark(ModelField::TrawlRelativeBearingDeg, source_id, now_us); mark(ModelField::TrawlTrueRangeM, source_id, now_us); mark(ModelField::TrawlTrueBearingDeg, source_id, now_us);
     }
-    void mark_notification_message(SourceId source_id, uint64_t now_us) { mark(ModelField::NotificationText, source_id, now_us); mark(ModelField::NotificationEvent, source_id, now_us); }
+    void mark_notification_message(ReceiverId source_id, uint64_t now_us) { mark(ModelField::NotificationText, source_id, now_us); mark(ModelField::NotificationEvent, source_id, now_us); }
 
-    void mark_changed_from_sentence(NmeaSentenceId id, const nmea0183_connector::NmeaSentence& sentence, SourceId source_id, uint64_t now_us) {
+    void mark_changed_from_sentence(NmeaSentenceId id, const nmea0183_connector::NmeaSentence& sentence, ReceiverId source_id, uint64_t now_us) {
         switch (id) {
         case NmeaSentenceId::RMC:
         case NmeaSentenceId::GGA:
@@ -253,17 +281,39 @@ private:
         case NmeaSentenceId::GNS:
         case NmeaSentenceId::ZDA:
         case NmeaSentenceId::VTG: break; // committed as a unit
-        case NmeaSentenceId::GSA: mark(ModelField::GnssDopActiveFixMode, source_id, now_us); mark(ModelField::GnssDopActivePdop, source_id, now_us); mark(ModelField::GnssHdop, source_id, now_us); mark(ModelField::GnssDopActiveVdop, source_id, now_us); break;
+        case NmeaSentenceId::GSA: mark(ModelField::GnssDopActiveFixMode, source_id, now_us); mark(ModelField::GnssDopActivePdop, source_id, now_us); mark(ModelField::GnssDopActiveVdop, source_id, now_us); break;
         case NmeaSentenceId::GFA: mark(ModelField::GnssFixAccuracyHorizontalM, source_id, now_us); mark(ModelField::GnssFixAccuracyVerticalM, source_id, now_us); mark(ModelField::GnssFixAccuracyPdop, source_id, now_us); mark(ModelField::GnssHdop, source_id, now_us); mark(ModelField::GnssFixAccuracyVdop, source_id, now_us); break;
         case NmeaSentenceId::GSV: mark(ModelField::GnssSatellitesInView, source_id, now_us); mark(ModelField::GnssSatellitePrn0, source_id, now_us); mark(ModelField::GnssSatelliteElevationDeg0, source_id, now_us); mark(ModelField::GnssSatelliteAzimuthDeg0, source_id, now_us); mark(ModelField::GnssSatelliteSnrDb0, source_id, now_us); break;
+        case NmeaSentenceId::HDG:
+        case NmeaSentenceId::XDR: break; // optional fields checked by revision
         case NmeaSentenceId::HDT: mark(ModelField::ImuHeadingTrueDeg, source_id, now_us); break;
         case NmeaSentenceId::HDM: mark(ModelField::ImuHeadingMagneticDeg, source_id, now_us); break;
-        case NmeaSentenceId::HDG: mark(ModelField::ImuHeadingMagneticDeg, source_id, now_us); mark(ModelField::ImuMagneticDeviationDeg, source_id, now_us); mark(ModelField::ImuMagneticVariationDeg, source_id, now_us); mark(ModelField::GnssDeclinationDeg, source_id, now_us); break;
-        case NmeaSentenceId::XDR: mark(ModelField::ImuPitchDeg, source_id, now_us); mark(ModelField::ImuRollDeg, source_id, now_us); break;
-        case NmeaSentenceId::MWV: if (sentence.field(1)[0] == 'T') { mark(ModelField::WindTrueDirectionDeg, source_id, now_us); mark(ModelField::WindTrueSpeedKn, source_id, now_us); } else { mark(ModelField::WindApparentDirectionDeg, source_id, now_us); mark(ModelField::WindApparentSpeedKn, source_id, now_us); } break;
-        case NmeaSentenceId::MWD: mark(ModelField::WindTrueDirectionDeg, source_id, now_us); mark(ModelField::WindTrueSpeedKn, source_id, now_us); break;
-        case NmeaSentenceId::VWR: mark(ModelField::WindApparentDirectionDeg, source_id, now_us); mark(ModelField::WindApparentSpeedKn, source_id, now_us); break;
-        case NmeaSentenceId::VWT: mark(ModelField::WindTrueDirectionDeg, source_id, now_us); mark(ModelField::WindTrueSpeedKn, source_id, now_us); break;
+        case NmeaSentenceId::ROT:
+            store_.instrument(ModelField::ImuRateOfTurnDegS, Quantity::RateOfTurnDegS,
+                              store_.model().ins.imu.heading_rate_lowpass_deg_s, source_id, now_us, sentence.field(1)[0] == 'V');
+            break;
+        case NmeaSentenceId::VWR:
+        case NmeaSentenceId::VWT:
+        case NmeaSentenceId::MWV: {
+            const bool relative_true = id == NmeaSentenceId::VWT || (id == NmeaSentenceId::MWV && sentence.field(1)[0] == 'T');
+            const bool lost = id == NmeaSentenceId::MWV && sentence.field(4)[0] == 'V';
+            auto& wind = store_.model().wind;
+            if (relative_true) {
+                store_.instrument(ModelField::WindTrueAngleDeg, Quantity::TrueWindAngleDeg, wind.true_angle_deg, source_id, now_us, lost);
+                if (lost && store_.receiver_for(ModelField::WindTrueSpeedMs) == source_id)
+                    wind.truewind.speed_m_s.valid = false;
+                store_.instrument(ModelField::WindTrueSpeedKn, Quantity::TrueWindKn, wind.truewind.speed_kn, source_id, now_us, lost);
+            } else {
+                store_.instrument(ModelField::WindApparentDirectionDeg, Quantity::ApparentWindDeg, wind.apparent.direction_deg, source_id, now_us, lost);
+                store_.instrument(ModelField::WindApparentSpeedKn, Quantity::ApparentWindKn, wind.apparent.speed_kn, source_id, now_us, lost);
+            }
+            break;
+        }
+        case NmeaSentenceId::MWD:
+            if (!sentence.field(0).empty()) mark(ModelField::WindTrueDirectionDeg, source_id, now_us);
+            if (!sentence.field(2).empty()) mark(ModelField::WindTrueDirectionMagneticDeg, source_id, now_us);
+            if (!sentence.field(4).empty()) mark(ModelField::WindTrueSpeedKn, source_id, now_us);
+            break;
         case NmeaSentenceId::MDA:
             mark(ModelField::EnvBarometricPressureInHg, source_id, now_us); mark(ModelField::EnvBarometricPressureBar, source_id, now_us); mark(ModelField::EnvAirTemperatureC, source_id, now_us); mark(ModelField::SeaTemperatureC, source_id, now_us); mark(ModelField::EnvRelativeHumidityPercent, source_id, now_us); mark(ModelField::EnvAbsoluteHumidityPercent, source_id, now_us); mark(ModelField::EnvDewPointC, source_id, now_us); mark(ModelField::WindSurfaceDirectionDeg, source_id, now_us); mark(ModelField::WindTrueDirectionDeg, source_id, now_us); mark(ModelField::WindSurfaceDirectionMagneticDeg, source_id, now_us); mark(ModelField::WindSurfaceSpeedKn, source_id, now_us); mark(ModelField::WindTrueSpeedKn, source_id, now_us); mark(ModelField::WindSurfaceSpeedMs, source_id, now_us); mark(ModelField::WindTrueSpeedMs, source_id, now_us); break;
         case NmeaSentenceId::DBT: mark(ModelField::SeaDepthM, source_id, now_us); break;

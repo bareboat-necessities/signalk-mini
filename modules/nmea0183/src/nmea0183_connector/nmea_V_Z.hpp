@@ -124,8 +124,8 @@ bool apply_vwr(const NmeaSentence& sentence,
         last_error_ = true_wind ? "bad VWT" : "bad VWR";
         return false;
     }
-    return true_wind ? set_wind(model.wind.truewind, a, s, now_us, source)
-                     : set_wind(model.wind.apparent, a, s, now_us, source);
+    return true_wind ? set_wind(model.wind.truewind, model.wind.true_angle_deg, a, s, now_us, source)
+                     : set_wind(model.wind.apparent, model.wind.apparent.direction_deg, a, s, now_us, source);
 }
 
 template<typename Model>
