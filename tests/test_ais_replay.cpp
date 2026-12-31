@@ -1,5 +1,6 @@
 #include <chrono>
 #include <signalk_mini/publisher.hpp>
+#include <signalk_mini/signalk_full_model_writer.hpp>
 #include "replay.hpp"
 // Synthetic 168-bit type 1 AIS reports, varying only MMSI.
 static std::string position_report(unsigned mmsi) {
@@ -145,6 +146,11 @@ int main() {
         require(deferred.publish_current(sink,other.now,true));
         check(correct_source(), "Current position retains its input across another receiver's static report");
 
+        SignalKFullModelWriter<double> rest;
+        char json[8192];
+        require(rest.write(json,sizeof(json),other.store,config,other.now) > 0);
+        check(std::string(json).find("\"$source\":\"connector0\"") != std::string::npos, "REST uses the position receiver");
+
         Feed own;
         config.publisher.current_value_timeout_ms = 1000;
         SignalKPublisher<double> vdo(own.store,config);
@@ -166,6 +172,9 @@ int main() {
         sink.data.clear();
         require(vdo.publish_current(sink,own.now));
         check(static_only(), "Static VDO snapshot omits expired navigation");
+        require(rest.write(json,sizeof(json),own.store,config,own.now) > 0);
+        sink.data = json;
+        check(static_only(), "Static VDO REST response omits expired navigation");
     }
     return risks ? 1 : 0;
 }

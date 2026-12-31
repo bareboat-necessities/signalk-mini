@@ -213,6 +213,7 @@ bool ais_commit_coordinates(const Report& report, Destination& destination, uint
     destination.latitude_deg = report.latitude_deg;
     destination.longitude_deg = report.longitude_deg;
     destination.last_position_update_us = now_us;
+    destination.position_input_id = input_id_;
     return true;
 }
 
@@ -488,6 +489,7 @@ bool ais_parse_static_voyage(const char* payload,
         target->repeat_indicator.set(header.repeat_indicator, now_us);
         if (out.ship_type.valid) target->ship_type.set(out.ship_type.value, now_us);
         if (out.imo_number.valid) target->imo_number.set(out.imo_number.value, now_us);
+        target->name_input_id = input_id_;
         nmea_copy_cstr(target->vessel_name, sizeof(target->vessel_name), out.vessel_name);
         nmea_copy_cstr(target->call_sign, sizeof(target->call_sign), out.call_sign);
         nmea_copy_cstr(target->destination, sizeof(target->destination), out.destination);
@@ -537,7 +539,10 @@ bool ais_parse_class_b_static(const char* payload,
         target->last_message_type.set(header.message_type, now_us);
         target->repeat_indicator.set(header.repeat_indicator, now_us);
         if (out.ship_type.valid) target->ship_type.set(out.ship_type.value, now_us);
-        if (out.vessel_name[0]) nmea_copy_cstr(target->vessel_name, sizeof(target->vessel_name), out.vessel_name);
+        if (out.vessel_name[0]) {
+            target->name_input_id = input_id_;
+            nmea_copy_cstr(target->vessel_name, sizeof(target->vessel_name), out.vessel_name);
+        }
         if (out.call_sign[0]) nmea_copy_cstr(target->call_sign, sizeof(target->call_sign), out.call_sign);
         target->class_b = true;
         target->last_static_update_us = now_us;
@@ -597,6 +602,7 @@ bool ais_parse_aid_to_navigation(const char* payload,
         target->repeat_indicator.set(header.repeat_indicator, now_us);
         target->aid_type.set(aid_type, now_us);
         if (ais_commit_coordinates(out, *target, now_us)) target->stale = false;
+        target->name_input_id = input_id_;
         nmea_copy_cstr(target->vessel_name, sizeof(target->vessel_name), out.name);
         target->position_accuracy = out.position_accuracy;
         target->raim = out.raim;
@@ -837,6 +843,7 @@ bool apply_ais_vdm_vdo(const NmeaSentence& sentence,
             ais.class_b_static.last_update_us = now_us;
             auto* target = ais_find_or_create_target(ais.targets, header.mmsi, now_us, source);
             if (target) {
+                target->name_input_id = input_id_;
                 nmea_copy_cstr(target->vessel_name, sizeof(target->vessel_name), ais.class_b_static.vessel_name);
                 target->class_b = true;
                 target->last_static_update_us = now_us;
