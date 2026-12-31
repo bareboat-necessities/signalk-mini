@@ -15,7 +15,7 @@ jobs:
   windows:
     name: MSVC x64 server
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: ilammy/msvc-dev-cmd@v1
@@ -29,6 +29,8 @@ jobs:
           key: windows-x64-msvc-release-${{ hashFiles('ci/windows/vcpkg.json', 'CMakeLists.txt') }}
       - id: package
         run: ./ci/windows/package.ps1
+      - name: MSVC client and installed and source C++20 consumers
+        run: python ci/client.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
