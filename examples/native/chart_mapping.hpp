@@ -34,8 +34,11 @@ inline ChartState chart_state(const NavigationSnapshot& frame) {
         state.position.emplace(p.value, p.longitude_deg);
         if (p.utc_us >= 0) state.timestamp = sys_time<microseconds>(microseconds(p.utc_us));
         state.sourceAge = microseconds(p.age_us(frame.now_us));
-        // This example receives numeric GGA quality codes from Mini.
+        // Fresh numeric quality takes precedence over an active RMC.
+        // A position from an unknown source alone says nothing about quality.
         switch (static_cast<int>(number(Q::FixQuality).value_or(-1))) {
+        case -1: if (p.active_rmc) state.fix = Quality::standard; break;
+        case 0: state.position.reset(); state.fix = Quality::lost; break;
         case 1: state.fix = Quality::standard; break;
         case 2: state.fix = Quality::differential; break;
         case 4: case 5: state.fix = Quality::enhanced; break;

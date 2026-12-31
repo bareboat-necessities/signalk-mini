@@ -22,7 +22,7 @@ void replay() {
           !state.speedOverGroundKnots && !state.courseOverGroundTrue, "No invalid motion after loss");
     require(f.send("SDDPT,12.5,-1.5",10));
     f.now -= 1000000; // Feed::send advances by 1 second. Both receipts now have equal timestamps.
-    f.send("SDDPT,8.5,INVALID",11);
+    require(f.send("SDDPT,8.5,INVALID",11));
     s = read();
     const auto d=s[Q::DepthTransducerM], off=s[Q::DepthOffsetM];
     check(d.valid && ((d.source==10 && d.value==12.5 && off.valid && off.source==10 && off.value==-1.5)
@@ -128,6 +128,12 @@ void same_tick() {
     send("IIMWD,280,T,275,M,12,N,6.17,M",1);
     send("IIMWD,,T,270,M,,N,,M",2);
     send("WIMDA,29.91,I,1.013,B,18.2,C,,C,,,,C,,T,,M,,N,,M",2);
+    send("GPGSV,1,1,01,04,40,083,45",1);
+    send("GPGSV,1,1,01,05,,,",2);
+    check(f.store.receiver_for(ModelField::GnssSatellitePrn0).peer == 2 &&
+          f.store.receiver_for(ModelField::GnssSatelliteSnrDb0).peer == 1 &&
+          !f.store.model().gnss.sky_view.observations[0].cn0_valid,
+          "Omitted satellite measurements stay absent");
     send("GNGFA,123519,A,A,0.9,1.8,2.0,1.0,33.0,1.2,0.8,1.5,1,7",1);
     send("GNGFA,123519,A,A,,2.0",2);
     send("GPGGA,123520,4800.000,N,01131.000,E,1,08,0.9,30,M,5,M,,",1);

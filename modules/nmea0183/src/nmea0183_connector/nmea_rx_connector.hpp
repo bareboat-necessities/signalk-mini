@@ -208,6 +208,8 @@ public:
 private:
     uint8_t input_id_ = 0;
     uint64_t peer_ = 0;
+    uint8_t sky_input_ = 0;
+    uint64_t sky_peer_ = 0;
     const char* last_error_;
     ship_data_model::AutopilotMode last_apb_mode_;
     char last_apb_sender_id_[3];

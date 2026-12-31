@@ -4,6 +4,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <initializer_list>
 
 #include <nmea0183_connector.hpp>
 #include <seatalk.hpp>
@@ -192,14 +193,81 @@ public:
                 nav->connection(source_id, LinkState::Connected, now_us);
             return true;
         };
-        if ((sentence_id >= NmeaSentenceId::RMC && sentence_id <= NmeaSentenceId::GSA) ||
-            nmea_sentence_code(sentence) == nmea_sentence_code('R','M','A')) {
-            const auto before = store_.model().gnss.fix;
+        auto& model = store_.model();
+        if (sentence_id == NmeaSentenceId::GSA || sentence_id == NmeaSentenceId::GFA) {
+            const auto before = model.gnss.fix;
+            const typename ModelStore<Real>::GnssReport details(model);
             if (!apply()) return invalid();
-            if (store_.commit_fix(before, source_id, now_us, sentence_id == NmeaSentenceId::VTG) && sentence_id == NmeaSentenceId::GSA)
-                mark_changed_from_sentence(sentence_id, sentence, source_id, now_us);
+            const auto& hdop = model.gnss.fix_accuracy.hdop;
+            if (hdop.revision != details.accuracy.hdop.revision)
+                model.gnss.fix.hdop.set(hdop.value, now_us);
+            if (store_.commit_fix(before, source_id, now_us))
+                store_.mark_gnss_details(details, source_id, now_us);
             return true;
         }
+        if ((sentence_id >= NmeaSentenceId::RMC && sentence_id <= NmeaSentenceId::VTG) ||
+            nmea_sentence_code(sentence) == nmea_sentence_code('R','M','A')) {
+            const auto before = model.gnss.fix;
+            if (!apply()) return invalid();
+            const bool vtg = sentence_id == NmeaSentenceId::VTG;
+            if (vtg && sentence.field(8)[0] == 'N') {
+                store_.lose_motion(source_id, now_us);
+                return true;
+            }
+            if (store_.commit_fix(before, source_id, now_us, vtg) && nav &&
+                sentence_id == NmeaSentenceId::RMC && sentence.field(1)[0] == 'A')
+                nav->confirm_rmc(source_id);
+            return true;
+        }
+
+        // Receipts can share a clock tick. Compare revisions across exactly
+        // one decode, including fields that are present but fail to parse.
+        struct FieldRevision {
+            ModelField field;
+            const uint8_t& revision;
+            uint8_t before = revision;
+        };
+        auto optional_fields = [&](std::initializer_list<FieldRevision> fields) {
+            if (!apply()) return invalid();
+            for (const auto& field : fields)
+                if (field.revision != field.before) mark(field.field, source_id, now_us);
+            return true;
+        };
+        const auto& sea = model.sea;
+        const auto& wind = model.wind;
+        const auto& env = model.env;
+        if (sentence_id == NmeaSentenceId::DPT)
+            return optional_fields({
+                {ModelField::SeaDepthM, sea.depth_m.revision},
+                {ModelField::SeaDepthOffsetM, sea.depth_offset_m.revision}});
+        if (sentence_id == NmeaSentenceId::VBW)
+            return optional_fields({
+                {ModelField::SeaLongitudinalWaterSpeedKn, sea.longitudinal_water_speed_kn.revision},
+                {ModelField::SeaTransverseWaterSpeedKn, sea.transverse_water_speed_kn.revision},
+                {ModelField::SeaLongitudinalGroundSpeedKn, sea.longitudinal_ground_speed_kn.revision},
+                {ModelField::SeaTransverseGroundSpeedKn, sea.transverse_ground_speed_kn.revision},
+                {ModelField::SeaSpeedKn, sea.speed_kn.revision}});
+        if (sentence_id == NmeaSentenceId::MWD)
+            return optional_fields({
+                {ModelField::WindTrueDirectionDeg, wind.truewind.direction_deg.revision},
+                {ModelField::WindTrueDirectionMagneticDeg, wind.truewind.direction_magnetic_deg.revision},
+                {ModelField::WindTrueSpeedKn, wind.truewind.speed_kn.revision}});
+        if (sentence_id == NmeaSentenceId::MDA)
+            return optional_fields({
+                {ModelField::EnvBarometricPressureInHg, env.barometric_pressure_inhg.revision},
+                {ModelField::EnvBarometricPressureBar, env.barometric_pressure_bar.revision},
+                {ModelField::EnvAirTemperatureC, env.air_temperature_c.revision},
+                {ModelField::SeaTemperatureC, sea.temperature_c.revision},
+                {ModelField::EnvRelativeHumidityPercent, env.relative_humidity_percent.revision},
+                {ModelField::EnvAbsoluteHumidityPercent, env.absolute_humidity_percent.revision},
+                {ModelField::EnvDewPointC, env.dew_point_c.revision},
+                {ModelField::WindSurfaceDirectionDeg, wind.surface.direction_deg.revision},
+                {ModelField::WindTrueDirectionDeg, wind.truewind.direction_deg.revision},
+                {ModelField::WindSurfaceDirectionMagneticDeg, wind.surface.direction_magnetic_deg.revision},
+                {ModelField::WindSurfaceSpeedKn, wind.surface.speed_kn.revision},
+                {ModelField::WindTrueSpeedKn, wind.truewind.speed_kn.revision},
+                {ModelField::WindSurfaceSpeedMs, wind.surface.speed_m_s.revision},
+                {ModelField::WindTrueSpeedMs, wind.truewind.speed_m_s.revision}});
         const bool magnetic_heading_only = sentence_id == NmeaSentenceId::HDM || sentence_id == NmeaSentenceId::HDG;
         const auto& imu = store_.model().ins.imu;
         const auto previous_heading_deg = imu.heading_deg;
@@ -283,10 +351,14 @@ private:
         case NmeaSentenceId::GLL:
         case NmeaSentenceId::GNS:
         case NmeaSentenceId::ZDA:
-        case NmeaSentenceId::VTG: break; // committed as a unit
-        case NmeaSentenceId::GSA: mark(ModelField::GnssDopActiveFixMode, source_id, now_us); mark(ModelField::GnssDopActivePdop, source_id, now_us); mark(ModelField::GnssDopActiveVdop, source_id, now_us); break;
-        case NmeaSentenceId::GFA: mark(ModelField::GnssFixAccuracyHorizontalM, source_id, now_us); mark(ModelField::GnssFixAccuracyVerticalM, source_id, now_us); mark(ModelField::GnssFixAccuracyPdop, source_id, now_us); mark(ModelField::GnssHdop, source_id, now_us); mark(ModelField::GnssFixAccuracyVdop, source_id, now_us); break;
-        case NmeaSentenceId::GSV: mark(ModelField::GnssSatellitesInView, source_id, now_us); mark(ModelField::GnssSatellitePrn0, source_id, now_us); mark(ModelField::GnssSatelliteElevationDeg0, source_id, now_us); mark(ModelField::GnssSatelliteAzimuthDeg0, source_id, now_us); mark(ModelField::GnssSatelliteSnrDb0, source_id, now_us); break;
+        case NmeaSentenceId::VTG:
+        case NmeaSentenceId::GSA:
+        case NmeaSentenceId::GFA:
+        case NmeaSentenceId::VBW:
+        case NmeaSentenceId::MWD:
+        case NmeaSentenceId::MDA:
+        case NmeaSentenceId::DPT: break; // committed by revision in feed_line
+        case NmeaSentenceId::GSV: store_.mark_sky(source_id, now_us); break;
         case NmeaSentenceId::HDG:
         case NmeaSentenceId::XDR: break; // optional fields checked by revision
         case NmeaSentenceId::HDT: mark(ModelField::ImuHeadingTrueDeg, source_id, now_us); break;
@@ -312,21 +384,10 @@ private:
             }
             break;
         }
-        case NmeaSentenceId::MWD:
-            if (!sentence.field(0).empty()) mark(ModelField::WindTrueDirectionDeg, source_id, now_us);
-            if (!sentence.field(2).empty()) mark(ModelField::WindTrueDirectionMagneticDeg, source_id, now_us);
-            if (!sentence.field(4).empty()) mark(ModelField::WindTrueSpeedKn, source_id, now_us);
-            break;
-        case NmeaSentenceId::MDA:
-            mark(ModelField::EnvBarometricPressureInHg, source_id, now_us); mark(ModelField::EnvBarometricPressureBar, source_id, now_us); mark(ModelField::EnvAirTemperatureC, source_id, now_us); mark(ModelField::SeaTemperatureC, source_id, now_us); mark(ModelField::EnvRelativeHumidityPercent, source_id, now_us); mark(ModelField::EnvAbsoluteHumidityPercent, source_id, now_us); mark(ModelField::EnvDewPointC, source_id, now_us); mark(ModelField::WindSurfaceDirectionDeg, source_id, now_us); mark(ModelField::WindTrueDirectionDeg, source_id, now_us); mark(ModelField::WindSurfaceDirectionMagneticDeg, source_id, now_us); mark(ModelField::WindSurfaceSpeedKn, source_id, now_us); mark(ModelField::WindTrueSpeedKn, source_id, now_us); mark(ModelField::WindSurfaceSpeedMs, source_id, now_us); mark(ModelField::WindTrueSpeedMs, source_id, now_us); break;
         case NmeaSentenceId::DBT: mark(ModelField::SeaDepthM, source_id, now_us); break;
-        case NmeaSentenceId::DPT: mark(ModelField::SeaDepthM, source_id, now_us);
-            if (!sentence.field(1).empty()) mark(ModelField::SeaDepthOffsetM, source_id, now_us);
-            break;
         case NmeaSentenceId::DBK: mark(ModelField::SeaDepthBelowKeelM, source_id, now_us); break;
         case NmeaSentenceId::DBS: mark(ModelField::SeaDepthBelowSurfaceM, source_id, now_us); break;
         case NmeaSentenceId::MTW: mark(ModelField::SeaTemperatureC, source_id, now_us); break;
-        case NmeaSentenceId::VBW: mark(ModelField::SeaLongitudinalWaterSpeedKn, source_id, now_us); mark(ModelField::SeaTransverseWaterSpeedKn, source_id, now_us); mark(ModelField::SeaLongitudinalGroundSpeedKn, source_id, now_us); mark(ModelField::SeaTransverseGroundSpeedKn, source_id, now_us); mark(ModelField::SeaSpeedKn, source_id, now_us); break;
         case NmeaSentenceId::VHW: mark(ModelField::SeaSpeedKn, source_id, now_us); break;
         case NmeaSentenceId::VPW: mark(ModelField::SeaSpeedParallelToWindKn, source_id, now_us); mark(ModelField::SeaSpeedParallelToWindMs, source_id, now_us); break;
         case NmeaSentenceId::LWY: mark(ModelField::SeaLeewayDeg, source_id, now_us); break;
