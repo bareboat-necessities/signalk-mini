@@ -226,6 +226,9 @@ if(_standalone AND BUILD_TESTING AND NOT WIN32)
   add_signalk_mini_test(test_ais_replay tests/test_ais_replay.cpp)
   find_package(Python3 QUIET COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
+    add_test(NAME test_daemon_restart COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/package_smoke.py" $<TARGET_FILE:signalk-mini> "${PROJECT_VERSION}")
+    set_tests_properties(test_daemon_restart PROPERTIES TIMEOUT 60)
     add_test(NAME test_ais_peers COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ais_peers.py" $<TARGET_FILE:signalk-mini>)
     set_tests_properties(test_ais_peers PROPERTIES RUN_SERIAL TRUE TIMEOUT 15)

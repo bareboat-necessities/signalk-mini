@@ -1,6 +1,8 @@
 # signalk-mini
 
-Lightweight low-latency C++ Signal K mini server for Arduino and Linux.
+Lightweight low-latency C++ Signal K mini server for Arduino, Linux and Windows.
+
+[Downloads, installation and CI](docs/binaries.md) • [Runtime checks](docs/runtime-checks.md)
 
 This stage vendors only source trees from the uploaded modules:
 

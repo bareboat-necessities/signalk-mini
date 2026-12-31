@@ -4,7 +4,6 @@ on:
     types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
-    tags: ['v*']
   schedule:
     - cron: '17 4 * * 1'
   workflow_dispatch:

@@ -46,7 +46,7 @@ def check_position(value):
         require(math.isclose(value[field], expected, abs_tol=1e-5), value)
 
 
-def exercise(process, tcp, http, udp):
+def exercise(process, tcp, web, udp):
     deadline = time.monotonic() + 15
     while True:
         require(process.poll() is None, "startup failed")
@@ -72,7 +72,7 @@ def exercise(process, tcp, http, udp):
                         check_position(item["value"])
                         found = True
         require(found, "stream position timeout")
-        with contextlib.closing(http_client(http)) as conn:
+        with contextlib.closing(http.client.HTTPConnection(HOST, web, timeout=5)) as conn:
             conn.request("GET", "/signalk/v1/api/vessels/self/navigation/position")
             response = conn.getresponse()
             require(response.status == 200, response.status)
@@ -82,10 +82,6 @@ def exercise(process, tcp, http, udp):
             print(next(line for line in status.read_text().splitlines() if line.startswith("VmRSS:")))
         print("Verified checksummed RMC on TCP and REST")
         stop(process)
-
-
-def http_client(port):
-    return http.client.HTTPConnection(HOST, port, timeout=5)
 
 
 def smoke(binary, version, folder):
