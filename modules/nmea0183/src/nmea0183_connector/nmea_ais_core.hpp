@@ -217,8 +217,11 @@ bool ais_commit_coordinates(const Report& report, Destination& destination, uint
     destination.longitude_deg = report.longitude_deg;
     destination.last_position_update_us = now_us;
     destination.position_input_id = input_id_;
-    if constexpr (std::is_same<Destination, ship_data_model::AisTargetData<Real>>::value)
+    if constexpr (std::is_same<Destination, ship_data_model::AisTargetData<Real>>::value) {
         destination.local(ship_data_model::AisField::Position);
+        destination.position_accuracy = report.position_accuracy;
+        destination.raim = report.raim;
+    }
     return true;
 }
 
@@ -257,8 +260,6 @@ void ais_update_target_from_position(ship_data_model::AisTargetTableData<Real>& 
     }
 #endif
     if (pos.timestamp_s.valid) target->timestamp_s.set(pos.timestamp_s.value, now_us);
-    target->position_accuracy = pos.position_accuracy;
-    target->raim = pos.raim;
     target->local(ship_data_model::AisField::Class);
 #ifndef ARDUINO
     target->class_known = true;
@@ -411,8 +412,6 @@ bool ais_parse_sar_aircraft_position(const char* payload,
             target->course_over_ground_deg.set(out.course_over_ground_deg.value, now_us);
         }
         if (out.timestamp_s.valid) target->timestamp_s.set(out.timestamp_s.value, now_us);
-        target->position_accuracy = out.position_accuracy;
-        target->raim = out.raim;
         target->local(ship_data_model::AisField::Special);
         target->sar_aircraft = true;
     }
@@ -463,13 +462,31 @@ bool ais_parse_base_station(const char* payload,
         target->last_message_type.set(header.message_type, now_us);
         target->repeat_indicator.set(header.repeat_indicator, now_us);
         if (ais_commit_coordinates(out, *target, now_us)) target->stale = false;
-        target->position_accuracy = out.position_accuracy;
-        target->raim = out.raim;
         target->local(ship_data_model::AisField::Special);
         target->base_station = true;
     }
     return true;
 }
+
+#ifndef ARDUINO
+template<typename Report>
+void ais_target_dimensions(ship_data_model::AisTargetData<Real>& target, const Report& report, uint64_t now_us) {
+    // M.1371 encodes dimensions without a reference point as 0, L, 0, B.
+    // Other incomplete pairs cannot replace an independent remote value.
+    const bool dimensions_only = !report.dimension_to_bow_m.value && !report.dimension_to_port_m.value &&
+                                 report.dimension_to_stern_m.value && report.dimension_to_starboard_m.value;
+    auto assign = [&](auto& value, ship_data_model::AisField field, int32_t a, int32_t b) {
+        if ((a && b) || dimensions_only) {
+            target.local(field);
+            value.set(static_cast<Real>(a + b), now_us);
+        } else if (!target.remote(field)) value.valid = false;
+    };
+    assign(target.length_m, ship_data_model::AisField::Length,
+           report.dimension_to_bow_m.value, report.dimension_to_stern_m.value);
+    assign(target.beam_m, ship_data_model::AisField::Beam,
+           report.dimension_to_port_m.value, report.dimension_to_starboard_m.value);
+}
+#endif
 
 bool ais_parse_static_voyage(const char* payload,
                              size_t payload_len,
@@ -527,7 +544,11 @@ bool ais_parse_static_voyage(const char* payload,
             target->local(ship_data_model::AisField::ShipType);
             target->ship_type.set(out.ship_type.value, now_us);
         }
-        if (out.imo_number.valid) target->imo_number.set(out.imo_number.value, now_us);
+        if (imo > 0) target->imo_number.set(imo, now_us);
+        else target->imo_number.valid = false;
+#ifndef ARDUINO
+        ais_target_dimensions(*target, out, now_us);
+#endif
         target->name_input_id = input_id_;
         target->local(ship_data_model::AisField::Name);
         nmea_copy_cstr(target->vessel_name, sizeof(target->vessel_name), out.vessel_name);
@@ -580,6 +601,11 @@ bool ais_parse_class_b_static(const char* payload,
     if (target) {
         target->last_message_type.set(header.message_type, now_us);
         target->repeat_indicator.set(header.repeat_indicator, now_us);
+#ifndef ARDUINO
+        // Auxiliary craft use these 30 bits for the mother ship MMSI.
+        if (part == AIS_STATIC_DATA_PART_B && header.mmsi / 10000000 != 98)
+            ais_target_dimensions(*target, out, now_us);
+#endif
         if (part == AIS_STATIC_DATA_PART_B && out.ship_type.valid) {
             target->local(ship_data_model::AisField::ShipType);
             target->ship_type.set(out.ship_type.value, now_us);
@@ -658,10 +684,11 @@ bool ais_parse_aid_to_navigation(const char* payload,
         target->name_input_id = input_id_;
         target->local(ship_data_model::AisField::Name);
         nmea_copy_cstr(target->vessel_name, sizeof(target->vessel_name), out.name);
-        target->position_accuracy = out.position_accuracy;
-        target->raim = out.raim;
         target->local(ship_data_model::AisField::Special);
         target->aid_to_navigation = true;
+#ifndef ARDUINO
+        target->virtual_aid.set(virtual_aid, now_us);
+#endif
         target->last_static_update_us = now_us;
     }
     return true;
@@ -715,8 +742,6 @@ bool ais_parse_long_range_broadcast(const char* payload,
             target->local(ship_data_model::AisField::Course);
             target->course_over_ground_deg.set(out.course_over_ground_deg.value, now_us);
         }
-        target->position_accuracy = out.position_accuracy;
-        target->raim = out.raim;
     }
     return true;
 }
@@ -730,7 +755,6 @@ bool ais_parse_safety_text(const char* payload,
                            ship_data_model::AisTargetTableData<Real>& target_table) {
     bool ok = true;
     ais_set_header_record(out, header, now_us, source);
-    ais_update_target_header(target_table, header, now_us, source);
     if (header.message_type == AIS_MESSAGE_TYPE_ADDRESSED_SAFETY_RELATED_MESSAGE) {
         const int32_t sequence = static_cast<int32_t>(ais_get_u(payload, payload_len, 38, 2, ok));
         const int32_t destination = static_cast<int32_t>(ais_get_u(payload, payload_len, 40, 30, ok));
@@ -745,6 +769,15 @@ bool ais_parse_safety_text(const char* payload,
     } else {
         return false;
     }
+    ais_update_target_header(target_table, header, now_us, source);
+#ifndef ARDUINO
+    auto& target = target_table.targets[target_table.find(header.mmsi)];
+    nmea_copy_cstr(target.safety_text, sizeof(target.safety_text), out.text);
+    target.safety_us = now_us;
+    target.safety_input_id = input_id_;
+    target.safety_destination = header.message_type == AIS_MESSAGE_TYPE_ADDRESSED_SAFETY_RELATED_MESSAGE
+        ? out.destination_mmsi.value : 0;
+#endif
     out.last_update_us = now_us;
     return true;
 }

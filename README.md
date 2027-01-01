@@ -401,7 +401,13 @@ Set `table.observer` and `table.context` for synchronous update, stale,
 expiry and eviction callbacks. Avoid reentry. Call
 `ais_mark_targets_stale_older_than` and `ais_expire_targets_older_than`
 with monotonic cutoffs appropriate to the application. Position age and
-static report age are independent. VDO updates the own vessel separately.
+static report age are independent. On desktop, each target retains the latest
+type 12/14 safety text (up to 95 characters), its source, monotonic receipt
+time and destination (zero for broadcast). This is received text, not proof
+of distress. Type 21 records virtual aid status. Types 5 and 24B populate
+length and beam in metres from paired offsets or dimensions-only reports, excluding auxiliary craft
+mother ship IDs. An unavailable coordinate leaves quality flags with the
+previous fix. VDO updates the own vessel separately.
 
 See the [native C++ library guide](docs/native.md) for offline parsing and CMake targets.
 

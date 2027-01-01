@@ -275,7 +275,8 @@ static AisPayload make_type24_part_a(uint32_t mmsi, const char* name) {
     return make_payload(bits);
 }
 
-static AisPayload make_type24_part_b(uint32_t mmsi, uint32_t ship_type, const char* vendor, const char* call_sign) {
+static AisPayload make_type24_part_b(uint32_t mmsi, uint32_t ship_type, const char* vendor, const char* call_sign,
+                                       uint32_t bow = 11, uint32_t port = 3) {
     std::string bits;
     append_bits(bits, 24, 6);
     append_bits(bits, 0, 2);
@@ -284,9 +285,9 @@ static AisPayload make_type24_part_b(uint32_t mmsi, uint32_t ship_type, const ch
     append_bits(bits, ship_type, 8);
     append_text(bits, vendor, 7);
     append_text(bits, call_sign, 7);
-    append_bits(bits, 11, 9);
+    append_bits(bits, bow, 9);
     append_bits(bits, 12, 9);
-    append_bits(bits, 3, 6);
+    append_bits(bits, port, 6);
     append_bits(bits, 4, 6);
     return make_payload(bits);
 }
@@ -420,6 +421,8 @@ int main() {
     REQUIRE(aton.message_type.value == 21);
     REQUIRE(aton.aid_type.value == 5);
     REQUIRE(aton.virtual_aid == true);
+    const auto* aid = find_target(app.store().model().ais.targets, aton.mmsi.value);
+    REQUIRE(aid && aid->virtual_aid.valid && aid->virtual_aid.value);
     REQUIRE(aton.assigned_mode == true);
     REQUIRE(aton.name_extension_available == true);
     REQUIRE(aton.name_extension_valid == true);
@@ -463,6 +466,8 @@ int main() {
     const auto slot24 = table24.find(444000111);
     REQUIRE(slot24 >= 0);
     auto& target24 = table24.targets[slot24];
+    REQUIRE(target24.length_m.valid && target24.length_m.value == 23);
+    REQUIRE(target24.beam_m.valid && target24.beam_m.value == 7);
     using AisField = ship_data_model::AisField;
     target24.remote_mask |= (1u << unsigned(AisField::CallSign)) | (1u << unsigned(AisField::ShipType));
     std::strcpy(target24.call_sign, "NEW456");
@@ -479,6 +484,41 @@ int main() {
     REQUIRE(changed.part_b_received == true);
     REQUIRE(changed.complete == false);
     REQUIRE(changed.ship_type.value == 37);
+
+    feed_ais(type24_app, single_vdm_body(make_type24_part_a(555000222u, "B FIRST")), type24_us);
+    auto* reversed = find_target(table24, 555000222);
+    REQUIRE(reversed && reversed->length_m.valid && reversed->beam_m.valid);
+    REQUIRE(std::strcmp(reversed->call_sign, "CALL222") == 0);
+    feed_ais(type24_app, single_vdm_body(make_type24_part_b(981234567u, 37, "VEN5678", "CALL333")), type24_us);
+    auto* tender = find_target(table24, 981234567);
+    REQUIRE(tender && !tender->length_m.valid && !tender->beam_m.valid);
+
+    feed_ais(type24_app, single_vdm_body(make_type24_part_b(555000222u, 37, "VEN5678", "CALL222", 0, 0)), type24_us);
+    auto* dims = find_target(table24, 555000222);
+    REQUIRE(dims && dims->length_m.valid && dims->length_m.value == 12);
+    REQUIRE(dims->beam_m.valid && dims->beam_m.value == 4);
+    feed_ais(type24_app, single_vdm_body(make_type24_part_b(555000222u, 37, "VEN5678", "CALL222", 0, 3)), type24_us);
+    dims = find_target(table24, 555000222);
+    REQUIRE(dims && !dims->length_m.valid && dims->beam_m.valid && dims->beam_m.value == 7);
+
+    auto broadcast = [&](uint32_t id, const char* text) {
+        std::string bits;
+        append_bits(bits, 14, 6);
+        append_bits(bits, 0, 2);
+        append_bits(bits, id, 30);
+        append_bits(bits, 0, 2);
+        append_text(bits, text, 12);
+        feed_ais(app, single_vdm_body(make_payload(bits)), now_us);
+    };
+    broadcast(970123456, "SART ACTIVE");
+    const auto first_time = now_us;
+    broadcast(972234567, "MOB TEST");
+    const auto* first = find_target(app.store().model().ais.targets, 970123456);
+    REQUIRE(first && first->safety_us == first_time && first->safety_input_id == 1);
+    REQUIRE(first->safety_destination == 0 && !first->last_position_update_us);
+    REQUIRE(std::strcmp(first->safety_text, "SART ACTIVE") == 0);
+    const auto* second = find_target(app.store().model().ais.targets, 972234567);
+    REQUIRE(second && std::strcmp(second->safety_text, "MOB TEST") == 0);
 
     signalk_mini::SignalKMiniApp<float> lifecycle_app;
     uint64_t lifecycle_us = 0;

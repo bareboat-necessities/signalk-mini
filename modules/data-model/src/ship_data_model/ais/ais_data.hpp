@@ -75,6 +75,11 @@ struct AisTargetData {
     uint16_t remote_mask = 0;
     Stamped<Real> rate_of_turn_deg_min, length_m, beam_m;
     bool class_known = false, special_known = false;
+    Stamped<bool> virtual_aid;
+    char safety_text[96]{};
+    uint64_t safety_us = 0;
+    uint8_t safety_input_id = 0;
+    int32_t safety_destination = 0; // zero for broadcast
     uint64_t last_dynamic_update_us = 0;
 #endif
     bool remote(AisField field) const {
