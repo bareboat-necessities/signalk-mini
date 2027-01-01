@@ -79,6 +79,7 @@ inline constexpr char EnvironmentWindSpeedApparent[] = "environment.wind.speedAp
 inline constexpr char EnvironmentWindDirectionTrue[] = "environment.wind.directionTrue";
 inline constexpr char EnvironmentWindDirectionMagnetic[] = "environment.wind.directionMagnetic";
 inline constexpr char EnvironmentWindSpeedTrue[] = "environment.wind.speedTrue";
+inline constexpr char EnvironmentWindSpeedOverGround[] = "environment.wind.speedOverGround";
 inline constexpr char EnvironmentWindSurfaceDirectionTrue[] = "environment.wind.surface.directionTrue";
 inline constexpr char EnvironmentWindSurfaceDirectionMagnetic[] = "environment.wind.surface.directionMagnetic";
 inline constexpr char EnvironmentWindSurfaceSpeed[] = "environment.wind.surface.speed";

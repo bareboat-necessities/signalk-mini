@@ -190,14 +190,15 @@ bool ais_long_range_position_deg(int32_t raw, bool longitude, ship_data_model::C
     return true;
 }
 
+ship_data_model::AisReporter ais_reporter(uint64_t now_us, ship_data_model::SensorSource source) const {
+    return {source, input_id_, now_us};
+}
+
 ship_data_model::AisTargetData<Real>* ais_find_or_create_target(ship_data_model::AisTargetTableData<Real>& table,
                                                                  int32_t mmsi,
                                                                  uint64_t now_us,
                                                                  ship_data_model::SensorSource source) {
-    auto& target = table.touch(mmsi, now_us);
-    target.input_id = input_id_;
-    set_source(target.source, source);
-    return &target;
+    return &ship_data_model::ais_touch_target(table, mmsi, ais_reporter(now_us, source));
 }
 
 void ais_update_target_header(ship_data_model::AisTargetTableData<Real>& table,
@@ -212,17 +213,7 @@ void ais_update_target_header(ship_data_model::AisTargetTableData<Real>& table,
 
 template<typename Report, typename Destination>
 bool ais_commit_coordinates(const Report& report, Destination& destination, uint64_t now_us) {
-    if (!report.latitude_deg.valid || !report.longitude_deg.valid) return false;
-    destination.latitude_deg = report.latitude_deg;
-    destination.longitude_deg = report.longitude_deg;
-    destination.last_position_update_us = now_us;
-    destination.position_input_id = input_id_;
-    if constexpr (std::is_same<Destination, ship_data_model::AisTargetData<Real>>::value) {
-        destination.local(ship_data_model::AisField::Position);
-        destination.position_accuracy = report.position_accuracy;
-        destination.raim = report.raim;
-    }
-    return true;
+    return ship_data_model::ais_commit_coordinates(report, destination, ais_reporter(now_us, destination.source.value));
 }
 
 void ais_update_target_from_position(ship_data_model::AisTargetTableData<Real>& table,
@@ -231,41 +222,8 @@ void ais_update_target_from_position(ship_data_model::AisTargetTableData<Real>& 
                                      uint64_t now_us,
                                      ship_data_model::SensorSource source) {
     if (!pos.mmsi.valid) return;
-    auto* target = ais_find_or_create_target(table, pos.mmsi.value, now_us, source);
-    if (!target) return;
-    if (pos.message_type.valid) target->last_message_type.set(pos.message_type.value, now_us);
-    if (pos.repeat_indicator.valid) target->repeat_indicator.set(pos.repeat_indicator.value, now_us);
-    if (pos.navigation_status.valid) {
-        target->local(ship_data_model::AisField::Status);
-        target->navigation_status.set(pos.navigation_status.value, now_us);
-    }
-    if (ais_commit_coordinates(pos, *target, now_us)) target->stale = false;
-    if (pos.speed_over_ground_kn.valid) {
-        target->local(ship_data_model::AisField::Speed);
-        target->speed_over_ground_kn.set(pos.speed_over_ground_kn.value, now_us);
-    }
-    if (pos.course_over_ground_deg.valid) {
-        target->local(ship_data_model::AisField::Course);
-        target->course_over_ground_deg.set(pos.course_over_ground_deg.value, now_us);
-    }
-    if (pos.true_heading_deg.valid) {
-        target->local(ship_data_model::AisField::Heading);
-        target->true_heading_deg.set(pos.true_heading_deg.value, now_us);
-    }
-#ifndef ARDUINO
-    target->last_dynamic_update_us = now_us;
-    if (pos.rate_of_turn_deg_min.valid) {
-        target->local(ship_data_model::AisField::Turn);
-        target->rate_of_turn_deg_min.set(pos.rate_of_turn_deg_min.value, now_us);
-    }
-#endif
-    if (pos.timestamp_s.valid) target->timestamp_s.set(pos.timestamp_s.value, now_us);
-    target->local(ship_data_model::AisField::Class);
-#ifndef ARDUINO
-    target->class_known = true;
-#endif
-    target->class_b = class_b;
-    target->last_seen_us = now_us;
+    const auto by = ais_reporter(now_us, source);
+    ship_data_model::ais_apply_position(ship_data_model::ais_touch_target(table, pos.mmsi.value, by), pos, class_b, by);
 }
 
 void ais_update_legacy_target_from_position(const ship_data_model::AisPositionReportData<Real>& pos,

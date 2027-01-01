@@ -444,15 +444,7 @@ void ais_copy_own_position_from_position_report(ship_data_model::AisOwnVesselDat
                                                 const ship_data_model::AisPositionReportData<Real>& pos,
                                                 bool class_b,
                                                 uint64_t now_us) {
-    if (pos.navigation_status.valid) own.navigation_status.set(pos.navigation_status.value, now_us);
-    ais_commit_coordinates(pos, own, now_us);
-    if (pos.speed_over_ground_kn.valid) own.speed_over_ground_kn.set(pos.speed_over_ground_kn.value, now_us);
-    if (pos.course_over_ground_deg.valid) own.course_over_ground_deg.set(pos.course_over_ground_deg.value, now_us);
-    if (pos.true_heading_deg.valid) own.true_heading_deg.set(pos.true_heading_deg.value, now_us);
-    if (pos.timestamp_s.valid) own.timestamp_s.set(pos.timestamp_s.value, now_us);
-    own.position_accuracy = pos.position_accuracy;
-    own.raim = pos.raim;
-    own.class_b = class_b;
+    ship_data_model::ais_apply_position(own, pos, class_b, ais_reporter(now_us, own.source.value));
 }
 
 void ais_copy_own_position_from_sar(ship_data_model::AisOwnVesselData<Real>& own,

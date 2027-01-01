@@ -11,6 +11,7 @@ This stage vendors only source trees from the uploaded modules:
 - `modules/data-model/src`
 - `modules/seatalk/src`
 - `modules/ubx/src`
+- `modules/n2k/src`, which contains the [NMEA2000 library](https://github.com/ttlappalainen/NMEA2000) by Timo Lappalainen
 
 The main project code is split under `src/signalk_mini/`.
 

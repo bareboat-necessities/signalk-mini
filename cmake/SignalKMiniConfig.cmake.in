@@ -1,7 +1,7 @@
 @PACKAGE_INIT@
 include(CMakeFindDependencyMacro)
 include("${CMAKE_CURRENT_LIST_DIR}/SignalKMiniTargets.cmake")
-foreach(component model store nmea0183 seatalk ubx)
+foreach(component model store nmea0183 seatalk ubx n2k)
   set(SignalKMini_${component}_FOUND TRUE)
 endforeach()
 if(@SIGNALK_MINI_JSON@ AND ("client" IN_LIST SignalKMini_FIND_COMPONENTS OR "gpsd" IN_LIST SignalKMini_FIND_COMPONENTS OR "publishing" IN_LIST SignalKMini_FIND_COMPONENTS OR "transport" IN_LIST SignalKMini_FIND_COMPONENTS))

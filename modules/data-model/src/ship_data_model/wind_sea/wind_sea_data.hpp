@@ -26,6 +26,7 @@ struct WindData {
     WindSensorData<Real> apparent;
     WindSensorData<Real> truewind;
     Stamped<Real> true_angle_deg; // signed angle relative to the bow
+    Stamped<Real> speed_over_ground_kn; // wind relative to the ground, not to the water
     WindSensorData<Real> surface;
 };
 

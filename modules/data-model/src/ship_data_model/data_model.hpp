@@ -9,6 +9,7 @@
 #include "route/route_data.hpp"
 #include "gnss/gnss_data.hpp"
 #include "ais/ais_data.hpp"
+#include "ais/ais_target_update.hpp"
 #include "wind_sea/wind_sea_data.hpp"
 #include "env/env_data.hpp"
 #include "fishing/fishing_data.hpp"
