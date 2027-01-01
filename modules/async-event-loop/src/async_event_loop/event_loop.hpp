@@ -165,7 +165,7 @@ public:
                 const bool set_ok = callback_tasks_[i].set(
                     OneShotCallback<Callable>(this, handle, static_cast<Callable&&>(callable)));
                 if (!set_ok) {
-                    return EventHandle{};
+                    continue;
                 }
                 callback_used_[i] = true;
                 const uint64_t now_us = clock_.micros();
@@ -285,8 +285,9 @@ private:
     EventHandle allocate_callback(Callable callable) {
         for (size_t i = 0; i < MaxCallbacks; ++i) {
             if (!callback_used_[i]) {
+                // A callback that has just removed itself still runs here.
                 if (!callback_tasks_[i].set(static_cast<Callable&&>(callable))) {
-                    return EventHandle{};
+                    continue;
                 }
                 callback_used_[i] = true;
                 return EventHandle{static_cast<uint16_t>(i), callback_generations_[i]};
