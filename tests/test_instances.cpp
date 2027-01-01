@@ -38,8 +38,10 @@ struct Sink {
         ++deltas;
         JsonDocument doc;
         REQUIRE(!deserializeJson(doc, std::string(json, len)));
-        for (JsonObject update : doc["updates"].as<JsonArray>()) {
-            for (JsonObject value : update["values"].as<JsonArray>()) {
+        JsonArray updates = doc["updates"];
+        for (JsonObject update : updates) {
+            JsonArray items = update["values"];
+            for (JsonObject value : items) {
                 std::string text;
                 serializeJson(value["value"], text);
                 const std::string path = value["path"].as<std::string>();
@@ -340,19 +342,32 @@ void rest_tree_is_merged() {
 // Checks the schema of every table: unique paths, and valid REST JSON.
 void every_value_has_its_own_path() {
     Fixture f;
-    for_each_instance_table(f.store.model(), [&](auto& table) {
-        using Table = std::decay_t<decltype(table)>;
-        for (size_t i = 0; i < Table::capacity(); ++i) {
+    auto fill = [&](auto& table, ModelField field) {
+        using Record = typename std::decay_t<decltype(table)>::Record;
+        for (size_t i = 0; i < table.capacity(); ++i) {
             auto* record = table.touch(static_cast<uint8_t>(i));
             if (!record) break;
-            for_each_instance_value(*record, [&](auto& value) {
+            InstanceSchema<Record>::fields(*record, [&](const char*, const char*, auto& value) {
                 using T = std::decay_t<decltype(value.value)>;
                 if constexpr (std::is_same<T, SwitchStates>::value) value.set({0x0fffffffu, 1u}, T0);
                 else value.set(T{}, T0);
             });
-            f.store.mark_instance(InstanceSchema<typename Table::Record>::field, i, Can, T0);
+            f.store.mark_instance(field, i, Can, T0);
         }
-    });
+    };
+    auto& model = f.store.model();
+    fill(model.propulsion.engines, ModelField::PropulsionEngines);
+    fill(model.batteries.banks, ModelField::ElectricalBatteries);
+    fill(model.electrical.chargers, ModelField::ElectricalChargers);
+    fill(model.electrical.inverters, ModelField::ElectricalInverters);
+    fill(model.electrical.ac_buses, ModelField::ElectricalAcBuses);
+    fill(model.electrical.dc_sources, ModelField::ElectricalDcSources);
+    fill(model.electrical.switch_banks, ModelField::ElectricalSwitchBanks);
+    fill(model.fluids.tanks, ModelField::Tanks);
+    fill(model.env.zones, ModelField::EnvironmentZones);
+    size_t slots = 0;
+    for_each_instance(model, [&](const MutableInstanceRef<float>&, size_t position) { REQUIRE(position < InstanceSlotCount); ++slots; });
+    REQUIRE(slots == InstanceSlotCount - (EnvironmentZoneCapacity - model.env.zones.count()));
     const Sink sink = f.publish();
     REQUIRE(sink.order.size() == sink.values.size() && sink.values.size() > 1000);
     REQUIRE(f.publisher->dropped_publish_count() == 0);

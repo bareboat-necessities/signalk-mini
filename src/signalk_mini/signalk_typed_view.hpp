@@ -70,9 +70,9 @@ public:
 
     // Calls f(leaf) for the current local values of one record, with the
     // receiver filled in.
-    template<typename Record, typename Callback>
-    void for_each_current_leaf(const Record& record, Callback callback) const {
-        for_each_instance_leaf<Real>(record, [&](const SignalKInstanceLeaf<Real>& leaf) {
+    template<typename Callback>
+    void for_each_current_leaf(const InstanceRef<Real>& record, Callback callback) const {
+        record.for_each_leaf([&](const SignalKInstanceLeaf<Real>& leaf) {
             if (!leaf_is_current(leaf)) return;
             SignalKInstanceLeaf<Real> out = leaf;
             const ReceiverId receiver = store_.instance_receiver(leaf.origin);

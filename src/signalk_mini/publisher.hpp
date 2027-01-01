@@ -258,7 +258,7 @@ public:
             if (!add_value(sink, frame, mapped)) return tracking.refused();
         }
         bool accepted = true;
-        for_each_instance(store_.model(), [&](const auto& record, size_t index) {
+        for_each_instance(store_.model(), [&](const InstanceRef<Real>& record, size_t index) {
             const uint16_t position = static_cast<uint16_t>(SnapshotInstanceCursorBase + index);
             if (!accepted || position < resume.position) return;
             tracking.enter(position);
@@ -440,27 +440,25 @@ private:
     template<typename DeltaSink>
     void publish_instance_change(DeltaSink& sink, SignalKDeltaFrame& frame, ReceiverId& frame_source,
                                  const char* timestamp, ModelField field, size_t slot, ReceiverId receiver) {
-        with_instance(store_.model(), field, slot, [&](auto& record) {
-            const auto& current = record;
-            publish_instance_record(sink, frame, frame_source, timestamp, current,
-                [&](const SignalKInstanceLeaf<Real>& leaf) {
-                    return leaf.present && leaf.pending && store_.instance_receiver(leaf.origin) == receiver;
-                });
-            for_each_instance_value(record, [&](auto& value) {
-                if (value.pending && store_.instance_receiver(value.origin) == receiver) value.pending = false;
-            });
+        const auto record = instance_table(store_.model(), field).at(slot);
+        if (!record) return;
+        publish_instance_record(sink, frame, frame_source, timestamp, record, [&](const SignalKInstanceLeaf<Real>& leaf) {
+            return leaf.present && leaf.pending && store_.instance_receiver(leaf.origin) == receiver;
+        });
+        record.for_each_state([&](ship_data_model::InstanceState& value) {
+            if (value.pending && store_.instance_receiver(value.origin) == receiver) value.pending = false;
         });
     }
 
     // Adds the selected values of one record to the current delta, one source
     // per delta. Returns false only if the sink refused a delta.
-    template<typename DeltaSink, typename Record, typename Select>
+    template<typename DeltaSink, typename Select>
     bool publish_instance_record(DeltaSink& sink, SignalKDeltaFrame& frame, ReceiverId& frame_source,
-                                 const char* timestamp, const Record& record, Select&& select) {
+                                 const char* timestamp, const InstanceRef<Real>& record, Select&& select) {
         char prefix[InstancePathCapacity];
-        InstanceSchema<Record>::prefix(record, prefix, sizeof(prefix));
+        record.prefix(prefix);
         bool accepted = true;
-        for_each_instance_leaf<Real>(record, [&](const SignalKInstanceLeaf<Real>& leaf) {
+        record.for_each_leaf([&](const SignalKInstanceLeaf<Real>& leaf) {
             if (!accepted) return;
             if (!select(leaf)) { note_absent(); return; }
             const ReceiverId receiver = store_.instance_receiver(leaf.origin);

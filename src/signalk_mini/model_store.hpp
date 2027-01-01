@@ -12,7 +12,7 @@
 #include "units.hpp"
 #include "fix_history.hpp"
 #include "navigation.hpp"
-#include "instance_schema.hpp"
+#include "signalk_instances.hpp"
 
 namespace signalk_mini {
 
@@ -568,26 +568,23 @@ public:
     //   }
     // Values of a receive-only source stay in the model and are not published.
     void mark_instance(ModelField field, size_t slot, ReceiverId id, uint64_t now_us) {
-        bool changed = false;
-        with_instance(model_, field, slot, [&](auto& record) {
-            bool any_valid = false, any_fresh = false;
-            for_each_instance_value(record, [&](auto& value) { any_fresh = any_fresh || value.fresh; });
-            const uint8_t origin = any_fresh ? instance_origin(id) : 0;
-            for_each_instance_value(record, [&](auto& value) {
-                if (value.fresh) {
-                    if (origin) {
-                        value.fresh = false;
-                        value.pending = !remote(id.source);
-                        value.origin = origin;
-                        changed = true;
-                    } else {
-                        value.clear();
-                    }
-                }
-                any_valid = any_valid || value.valid;
-            });
-            if (!any_valid) record = {};
+        const auto record = instance_table(model_, field).at(slot);
+        if (!record) return;
+        using State = ship_data_model::InstanceState;
+        bool changed = false, any_valid = false;
+        record.for_each_state([&](State& value) { changed = changed || value.fresh; });
+        const uint8_t origin = changed ? instance_origin(id) : 0;
+        changed = origin != 0;
+        record.for_each_state([&](State& value) {
+            if (value.fresh && !origin) value.clear();
+            if (value.fresh) {
+                value.fresh = false;
+                value.pending = !remote(id.source);
+                value.origin = origin;
+            }
+            any_valid = any_valid || value.valid;
         });
+        if (!any_valid) record.reset();
         if (!changed) return;
         ++marked_change_count_;
         if (remote(id.source)) return;
@@ -620,8 +617,8 @@ private:
         }
         for (size_t i = 0; i < InstanceOriginCapacity && unused == InstanceOriginCapacity; ++i) {
             bool used = false;
-            for_each_instance(model_, [&](auto& record, size_t) {
-                for_each_instance_value(record, [&](auto& value) { used = used || value.origin == i + 1; });
+            for_each_instance(model_, [&](const MutableInstanceRef<Real>& record, size_t) {
+                record.for_each_state([&](ship_data_model::InstanceState& value) { used = used || value.origin == i + 1; });
             });
             if (!used) unused = i;
         }
@@ -636,13 +633,13 @@ private:
     void release_instances(ReceiverId id) {
         for (size_t i = 0; i < InstanceOriginCapacity; ++i) {
             if (!instance_origins_[i].used || instance_origins_[i].id != id) continue;
-            for_each_instance(model_, [&](auto& record, size_t) {
+            for_each_instance(model_, [&](const MutableInstanceRef<Real>& record, size_t) {
                 bool any_valid = false;
-                for_each_instance_value(record, [&](auto& value) {
+                record.for_each_state([&](ship_data_model::InstanceState& value) {
                     if (value.origin == i + 1) value.clear();
                     any_valid = any_valid || value.valid;
                 });
-                if (!any_valid) record = {};
+                if (!any_valid) record.reset();
             });
             instance_origins_[i] = {};
             return;

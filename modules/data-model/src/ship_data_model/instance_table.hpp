@@ -10,15 +10,21 @@ namespace ship_data_model {
 
 // One value of a numbered device (engine, battery, tank...). Different devices
 // can report different values of the same instance, so each value keeps its own
-// origin. The flags fit in the padding of Stamped<T>; the size is the same.
-template<typename T>
-struct InstanceValue {
-    T value{};
+// origin. The bookkeeping is a base class so that code handling it is shared by
+// all value types.
+struct InstanceState {
+    uint64_t last_update_us = 0;
     bool valid = false;
     bool fresh = false;   // set since the last ModelStore::mark_instance()
     bool pending = false; // marked, waiting to be published
     uint8_t origin = 0;   // ModelStore receiver number; 0 means none
-    uint64_t last_update_us = 0;
+
+    void clear() { *this = InstanceState{}; }
+};
+
+template<typename T>
+struct InstanceValue : InstanceState {
+    T value{};
 
     void set(const T& v, uint64_t now_us) {
         value = v;
@@ -26,16 +32,18 @@ struct InstanceValue {
         fresh = true;
         last_update_us = now_us;
     }
-    void clear() { *this = InstanceValue{}; }
 };
 
 enum class NoInstanceKind : uint8_t { none };
 
-template<typename KindType = NoInstanceKind>
-struct InstanceRecord {
-    using Kind = KindType;
+struct InstanceRecordBase {
     bool occupied = false;
     uint8_t instance = 0;
+};
+
+template<typename KindType = NoInstanceKind>
+struct InstanceRecord : InstanceRecordBase {
+    using Kind = KindType;
     Kind kind{};
 
     // Kinds that exist only once on a vessel can ignore the instance.

@@ -7,7 +7,6 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <type_traits>
 
 #include "signalk_delta_writer.hpp"
 #include "signalk_identity.hpp"
@@ -214,10 +213,10 @@ private:
     // True when a numbered device has a current value below `path`.
     bool has_instance_values(const SignalKTypedModelView<Real>& view, const char* path) const {
         bool found = false;
-        view.for_each_instance_record([&](const auto& record, size_t) {
+        view.for_each_instance_record([&](const InstanceRef<Real>& record, size_t) {
             if (found) return;
             char prefix[InstancePathCapacity];
-            InstanceSchema<std::decay_t<decltype(record)>>::prefix(record, prefix, sizeof(prefix));
+            record.prefix(prefix);
             const char* inner = nullptr;
             const char* remainder = nullptr;
             const bool whole = path_under_prefix(prefix, path, remainder);
@@ -246,10 +245,10 @@ private:
     bool earlier_instance_segment(const SignalKTypedModelView<Real>& view, const char* parent,
                                   const char* segment, size_t segment_len, size_t position) const {
         bool found = false;
-        view.for_each_instance_record([&](const auto& record, size_t index) {
+        view.for_each_instance_record([&](const InstanceRef<Real>& record, size_t index) {
             if (found || index >= position) return;
             char prefix[InstancePathCapacity];
-            InstanceSchema<std::decay_t<decltype(record)>>::prefix(record, prefix, sizeof(prefix));
+            record.prefix(prefix);
             const char* remainder = nullptr;
             if (!path_under_prefix(prefix, parent, remainder) || !same_segment(remainder, segment, segment_len)) return;
             view.for_each_current_leaf(record, [&](const SignalKInstanceLeaf<Real>&) { found = true; });
@@ -268,10 +267,10 @@ private:
     bool write_instance_branch(SignalKJsonStreamWriter& out, const SignalKTypedModelView<Real>& view,
                                const char* parent, const char* timestamp, bool& first, bool shared) const {
         bool ok = true;
-        view.for_each_instance_record([&](const auto& record, size_t position) {
+        view.for_each_instance_record([&](const InstanceRef<Real>& record, size_t position) {
             if (!ok) return;
             char prefix[InstancePathCapacity];
-            InstanceSchema<std::decay_t<decltype(record)>>::prefix(record, prefix, sizeof(prefix));
+            record.prefix(prefix);
             const char* remainder = nullptr;
             if (path_under_prefix(prefix, parent, remainder)) {
                 bool any = false;
@@ -304,8 +303,7 @@ private:
     // Writes the children of `parent` (a path inside the record, or "").
     // InstanceSchema lists the values of one group next to each other, so a
     // repeated child always follows its first value.
-    template<typename Record>
-    bool write_record_branch(SignalKJsonStreamWriter& out, const SignalKTypedModelView<Real>& view, const Record& record,
+    bool write_record_branch(SignalKJsonStreamWriter& out, const SignalKTypedModelView<Real>& view, const InstanceRef<Real>& record,
                              const char* parent, const char* timestamp, bool& first) const {
         bool ok = true;
         char segment[InstancePathCapacity] = "";
@@ -335,10 +333,10 @@ private:
     SignalKModelWriteResult write_instance_value(SignalKJsonStreamWriter& out, const SignalKTypedModelView<Real>& view,
                                                  const char* path, const char* timestamp) const {
         SignalKModelWriteResult result = SignalKModelWriteResult::NotFound;
-        view.for_each_instance_record([&](const auto& record, size_t) {
+        view.for_each_instance_record([&](const InstanceRef<Real>& record, size_t) {
             if (result != SignalKModelWriteResult::NotFound) return;
             char prefix[InstancePathCapacity];
-            InstanceSchema<std::decay_t<decltype(record)>>::prefix(record, prefix, sizeof(prefix));
+            record.prefix(prefix);
             const char* suffix = nullptr;
             if (!path_under_prefix(path, prefix, suffix)) return;
             view.for_each_current_leaf(record, [&](const SignalKInstanceLeaf<Real>& leaf) {

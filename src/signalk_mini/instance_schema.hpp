@@ -6,15 +6,14 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <type_traits>
 #include <ship_data_model.hpp>
 #include "types.hpp"
 
 namespace signalk_mini {
 
 // Describes the numbered devices of the ship data model (engines, batteries,
-// tanks...): the ModelField that reports a table, the Signal K prefix of each
-// record and the path of each value under it. Paths follow SignalK/n2k-signalk.
+// tanks...): the Signal K prefix of each record and the path of each value
+// under it. Paths follow SignalK/n2k-signalk.
 //
 // fields(record, f) calls f(group, name, value) for every value. The path under
 // the record is "group.name", or "name" for an empty group. A null name marks a
@@ -23,8 +22,11 @@ namespace signalk_mini {
 template<typename Record>
 struct InstanceSchema;
 
+static constexpr ModelField FirstInstanceField = ModelField::PropulsionEngines;
+static constexpr ModelField LastInstanceField = ModelField::EnvironmentZones;
+
 inline bool is_instance_field(ModelField field) {
-    return field >= ModelField::PropulsionEngines && field <= ModelField::EnvironmentZones;
+    return field >= FirstInstanceField && field <= LastInstanceField;
 }
 
 inline const char* instance_text(ship_data_model::TransmissionGear value) {
@@ -134,7 +136,6 @@ inline const char* zone_prefix(ship_data_model::EnvironmentZone zone) {
 
 template<typename Real>
 struct InstanceSchema<ship_data_model::EngineData<Real>> {
-    static constexpr ModelField field = ModelField::PropulsionEngines;
     static int prefix(const ship_data_model::EngineData<Real>& r, char* dst, size_t size) {
         if (r.instance == 0) return snprintf(dst, size, "propulsion.port");
         if (r.instance == 1) return snprintf(dst, size, "propulsion.starboard");
@@ -171,7 +172,6 @@ struct InstanceSchema<ship_data_model::EngineData<Real>> {
 
 template<typename Real>
 struct InstanceSchema<ship_data_model::BatteryData<Real>> {
-    static constexpr ModelField field = ModelField::ElectricalBatteries;
     static int prefix(const ship_data_model::BatteryData<Real>& r, char* dst, size_t size) {
         return snprintf(dst, size, "electrical.batteries.%u", static_cast<unsigned>(r.instance));
     }
@@ -193,7 +193,6 @@ struct InstanceSchema<ship_data_model::BatteryData<Real>> {
 
 template<typename Real>
 struct InstanceSchema<ship_data_model::ChargerData<Real>> {
-    static constexpr ModelField field = ModelField::ElectricalChargers;
     static int prefix(const ship_data_model::ChargerData<Real>& r, char* dst, size_t size) {
         return snprintf(dst, size, "electrical.chargers.%u", static_cast<unsigned>(r.instance));
     }
@@ -220,7 +219,6 @@ void ac_phase_fields(const char* group, const char* breaker_group, Phase& phase,
 
 template<typename Real>
 struct InstanceSchema<ship_data_model::InverterData<Real>> {
-    static constexpr ModelField field = ModelField::ElectricalInverters;
     static int prefix(const ship_data_model::InverterData<Real>& r, char* dst, size_t size) {
         return snprintf(dst, size, "electrical.inverters.%u", static_cast<unsigned>(r.instance));
     }
@@ -237,7 +235,6 @@ struct InstanceSchema<ship_data_model::InverterData<Real>> {
 
 template<typename Real>
 struct InstanceSchema<ship_data_model::AcBusData<Real>> {
-    static constexpr ModelField field = ModelField::ElectricalAcBuses;
     static int prefix(const ship_data_model::AcBusData<Real>& r, char* dst, size_t size) {
         return snprintf(dst, size, "electrical.ac.%u", static_cast<unsigned>(r.instance));
     }
@@ -251,7 +248,6 @@ struct InstanceSchema<ship_data_model::AcBusData<Real>> {
 
 template<typename Real>
 struct InstanceSchema<ship_data_model::DcSourceData<Real>> {
-    static constexpr ModelField field = ModelField::ElectricalDcSources;
     static int prefix(const ship_data_model::DcSourceData<Real>& r, char* dst, size_t size) {
         return snprintf(dst, size, "electrical.dc.%u", static_cast<unsigned>(r.instance));
     }
@@ -266,7 +262,6 @@ struct InstanceSchema<ship_data_model::DcSourceData<Real>> {
 // "<switch>.order" when published.
 template<>
 struct InstanceSchema<ship_data_model::SwitchBankData> {
-    static constexpr ModelField field = ModelField::ElectricalSwitchBanks;
     static int prefix(const ship_data_model::SwitchBankData& r, char* dst, size_t size) {
         return snprintf(dst, size, "electrical.switches.bank.%u", static_cast<unsigned>(r.instance));
     }
@@ -278,7 +273,6 @@ struct InstanceSchema<ship_data_model::SwitchBankData> {
 
 template<typename Real>
 struct InstanceSchema<ship_data_model::TankData<Real>> {
-    static constexpr ModelField field = ModelField::Tanks;
     static int prefix(const ship_data_model::TankData<Real>& r, char* dst, size_t size) {
         return snprintf(dst, size, "tanks.%s.%u", tank_segment(r.kind), static_cast<unsigned>(r.instance));
     }
@@ -292,7 +286,6 @@ struct InstanceSchema<ship_data_model::TankData<Real>> {
 
 template<typename Real>
 struct InstanceSchema<ship_data_model::ZoneEnvData<Real>> {
-    static constexpr ModelField field = ModelField::EnvironmentZones;
     static int prefix(const ship_data_model::ZoneEnvData<Real>& r, char* dst, size_t size) {
         const char* text = zone_prefix(r.kind);
         size_t len = 0;
@@ -309,51 +302,9 @@ struct InstanceSchema<ship_data_model::ZoneEnvData<Real>> {
     }
 };
 
-// Calls f(table) for every instance table, in ModelField order.
-template<typename Model, typename F>
-void for_each_instance_table(Model& model, F&& f) {
-    f(model.propulsion.engines);
-    f(model.batteries.banks);
-    f(model.electrical.chargers);
-    f(model.electrical.inverters);
-    f(model.electrical.ac_buses);
-    f(model.electrical.dc_sources);
-    f(model.electrical.switch_banks);
-    f(model.fluids.tanks);
-    f(model.env.zones);
-}
-
 static constexpr size_t InstanceSlotCount =
     ship_data_model::EngineCapacity + ship_data_model::BatteryCapacity + ship_data_model::ChargerCapacity +
     ship_data_model::InverterCapacity + ship_data_model::AcBusCapacity + ship_data_model::DcSourceCapacity +
     ship_data_model::SwitchBankCapacity + ship_data_model::TankCapacity + ship_data_model::EnvironmentZoneCapacity;
-
-// Calls f(record) for an occupied slot of one table.
-template<typename Model, typename F>
-void with_instance(Model& model, ModelField field, size_t slot, F&& f) {
-    for_each_instance_table(model, [&](auto& table) {
-        using Table = std::remove_const_t<std::remove_reference_t<decltype(table)>>;
-        if (InstanceSchema<typename Table::Record>::field != field || slot >= Table::capacity()) return;
-        if (table.records[slot].occupied) f(table.records[slot]);
-    });
-}
-
-// Calls f(record, position) for every occupied record. Positions are unique
-// across tables and below InstanceSlotCount.
-template<typename Model, typename F>
-void for_each_instance(Model& model, F&& f) {
-    size_t base = 0;
-    for_each_instance_table(model, [&](auto& table) {
-        for (auto& record : table.records) {
-            if (record.occupied) f(record, base);
-            ++base;
-        }
-    });
-}
-
-template<typename Record, typename F>
-void for_each_instance_value(Record& record, F&& f) {
-    InstanceSchema<std::remove_const_t<Record>>::fields(record, [&](const char*, const char*, auto& value) { f(value); });
-}
 
 } // namespace signalk_mini
