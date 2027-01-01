@@ -518,6 +518,11 @@ void limits() {
     record.ripple_voltage_v.set(1, T0);
     g.mark(record, ReceiverId{Can, 9999}, T0);
     REQUIRE(g.store.dropped_instance_report_count() == 1 && !record.ripple_voltage_v.valid && record.voltage_v.valid);
+    // Replacing the only value of another device needs no further number.
+    record.voltage_v.set(2, T0);
+    g.mark(record, ReceiverId{Can, 9999}, T0);
+    REQUIRE(g.store.dropped_instance_report_count() == 1 && record.voltage_v.valid);
+    REQUIRE((g.store.instance_receiver(record.voltage_v.origin) == ReceiverId{Can, 9999}));
 
     // Receiver 0 is a normal receiver.
     Fixture h;
