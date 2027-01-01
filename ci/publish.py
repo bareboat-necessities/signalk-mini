@@ -55,6 +55,29 @@ def select_tag(version, sha, run_number):
     return tag, tag in tags
 
 
+def prepare_draft(tag, sha, url):
+    title = f"Signal K Mini {tag}"
+    notes = (f"[Installation and checksums]({url}/blob/{sha}/docs/binaries.md) · "
+             f"[Build and tests]({url}/actions/runs/{os.environ['GITHUB_RUN_ID']})")
+    matches = [r for r in api("releases?per_page=100") if r["tag_name"] == tag]
+    if not matches:
+        return api("releases", "POST", tag_name=tag, target_commitish=sha, draft=True,
+                   name=title, body=notes)
+
+    # A failed first upload can leave the version reserved by a superseded run.
+    # Only reclaim an unpublished Actions draft with our exact title and notes.
+    draft = matches[0]
+    previous = draft["target_commitish"]
+    prefix = (f"[Installation and checksums]({url}/blob/{previous}/docs/binaries.md) · "
+              f"[Build and tests]({url}/actions/runs/")
+    if (len(matches) != 1 or not draft["draft"] or draft["author"]["login"] != "github-actions[bot]"
+            or draft["name"] != title or not re.fullmatch(re.escape(prefix) + r"[0-9]+\)", draft["body"] or "")):
+        raise ValueError(f"Unrelated release already exists for {tag}")
+    if previous != sha or draft["body"] != notes:
+        return api(f"releases/{draft['id']}", "PATCH", target_commitish=sha, body=notes)
+    return draft
+
+
 def main():
     sha = os.environ["GITHUB_SHA"]
     run = os.environ["GITHUB_RUN_NUMBER"]
@@ -71,18 +94,7 @@ def main():
     tag, exists = select_tag(version, sha, run)
     url = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}"
     if not exists:
-        # A draft has no tag yet. Resume only our own interrupted upload.
-        notes = (f"[Installation and checksums]({url}/blob/{sha}/docs/binaries.md) · "
-                 f"[Build and tests]({url}/actions/runs/{os.environ['GITHUB_RUN_ID']})")
-        drafts = [r for r in api("releases?per_page=100") if r["tag_name"] == tag]
-        if drafts:
-            draft = drafts[0]
-            if (len(drafts) != 1 or not draft["draft"] or draft["target_commitish"] != sha
-                    or draft["body"] != notes):
-                raise ValueError(f"Unrelated release already exists for {tag}")
-        else:
-            draft = api("releases", "POST", tag_name=tag, target_commitish=sha, draft=True,
-                        name=f"Signal K Mini {tag}", body=notes)
+        draft = prepare_draft(tag, sha, url)
         gh("release", "upload", tag, "--clobber", *(str(bundle / n) for n in sorted(digests)))
         path = f"releases/{draft['id']}"
         uploaded = api(path)
@@ -90,6 +102,9 @@ def main():
         if (not uploaded["draft"] or uploaded["target_commitish"] != sha or uploaded["tag_name"] != tag
                 or assets != {name: f"sha256:{digest}" for name, digest in digests.items()}):
             raise ValueError("Draft metadata or uploaded checksums differ from the verified bundle")
+        if api("git/ref/heads/main")["object"]["sha"] != sha:
+            print("A newer commit arrived during upload. Leaving the draft unpublished.")
+            return
         api(path, "PATCH", draft=False, make_latest="true")
 
     # A re-run must validate the public files without replacing any of them.

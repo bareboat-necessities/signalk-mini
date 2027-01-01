@@ -101,8 +101,9 @@ The package version stays unchanged until the next version bump.
 Only the publish job gets write access. It checks the draft uploads,
 publishes the tag and release together, then downloads and verifies the
 public assets. Retry the failed job to resume its draft or recheck a public
-release. Published assets are never replaced. PRs and manual runs are
-read-only. Dispatch **Release** for a full build and assembly dry run.
+release. A newer push can reuse an unfinished draft from this workflow
+if the plain version tag is still available. Published assets are never
+replaced. PRs and manual runs are read-only. Dispatch **Release** for a full build and assembly dry run.
 
 The maintainer confirmed redistribution of the bundled dependencies
 and runtimes for the Signal K Mini binary releases on 2027-01-01.

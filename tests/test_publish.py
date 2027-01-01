@@ -55,11 +55,15 @@ class Publication(unittest.TestCase):
         if path == "releases" and method == "POST":
             self.assertTrue(fields["draft"])
             self.assertEqual(fields["target_commitish"], self.sha)
-            self.releases.append(dict(fields, id=1))
+            self.releases.append(dict(fields, id=1, author={"login": "github-actions[bot]"}))
             return self.releases[0]
         self.assertEqual(path, "releases/1")
         draft = self.releases[0]
-        if method == "PATCH":
+        if method == "PATCH" and "target_commitish" in fields:
+            self.assertTrue(draft["draft"])
+            self.assertEqual(fields["target_commitish"], self.head)
+            draft.update(fields)
+        elif method == "PATCH":
             self.assertEqual(fields, {"draft": False, "make_latest": "true"})
             self.assertNotIn(draft["tag_name"], self.tags)
             self.tags[draft["tag_name"]] = self.sha
@@ -120,8 +124,23 @@ class Publication(unittest.TestCase):
         self.assertEqual(len(self.releases), 1)
         self.assertEqual(self.tags, {"v0.4.0": self.sha})
 
+    def test_new_commit_can_recover_an_abandoned_draft(self):
+        self.corrupt_upload = True
+        with self.assertRaisesRegex(ValueError, "Draft metadata"):
+            publish.main()
+        self.corrupt_upload = False
+        self.sha = self.head = "b" * 40
+        (self.bundle / "REVISION").write_text(self.sha + "\n")
+        os.environ.update(GITHUB_SHA=self.sha, GITHUB_RUN_ID="102", GITHUB_RUN_NUMBER="43")
+        publish.main()
+        self.assertEqual(len(self.releases), 1)
+        self.assertEqual(self.tags, {"v0.4.0": self.sha})
+        self.assertEqual(self.releases[0]["target_commitish"], self.sha)
+        self.assertIn("runs/102", self.releases[0]["body"])
+
     def test_foreign_draft(self):
-        self.releases.append(dict(tag_name="v0.4.0", target_commitish="main", draft=True))
+        self.releases.append(dict(tag_name="v0.4.0", target_commitish="main", draft=True,
+                                  author={"login": "maintainer"}))
         with self.assertRaisesRegex(ValueError, "Unrelated"):
             publish.main()
         self.assertEqual(self.uploads, 0)
