@@ -11,8 +11,8 @@ behavior and do not copy their code.
 ## Summary
 
 - Use [ttlappalainen/NMEA2000](https://github.com/ttlappalainen/NMEA2000) (MIT)
-  for fast-packet reassembly, address claim, heartbeat and standard PGN parsing.
-  Write only the gateway formats, CAN drivers and model mapping ourselves.
+  for fast-packet reassembly, address claim and heartbeat. Write the gateway
+  formats, CAN drivers, PGN field parsing and model mapping ourselves.
 - **Extend `ship_data_model` first.** `BatteriesData`, `ElectricalData` and
   `FluidsData` are empty, and propulsion holds one engine, so most non-navigation
   PGNs have nowhere to go. This needs no NMEA 2000 code and is useful by itself.
@@ -27,15 +27,15 @@ Version 4.25.1, commit `eecaea54bbbac0641d88d565f31ac9b9675cb0dd`.
 |---|---|
 | GCC, C++17 | Builds. Two nodes over an in-memory bus claimed addresses and passed a 43-byte fast-packet 129029 with the coordinates intact |
 | Windows, mingw-w64 | All library sources compile. Outside Linux and ESP32 it needs the application to supply `millis()` |
-| Windows, MSVC (our CI compiler) | **Not tested. Expected to fail as is:** public headers use GNU `__attribute__((deprecated))` |
+| Windows, MSVC (our CI compiler) | Fails as is: `__attribute__`, GNU `args...` macros and variable-length arrays. Passes in CI with adjusted copies that CMake makes in the build directory. `Seasmart.cpp` is left out |
 | ESP32 driver (`NMEA2000_esp32`) | **Not usable.** It includes `driver/periph_ctrl.h`, removed in the ESP-IDF 6 that our pinned Arduino core 4.0.0 is built on |
 | Arduino Library Manager | Not listed, so `depends=` cannot install it |
+| Memory | `tNMEA2000` has no destructor and never frees its buffers. A node must be created once and kept |
 | Releases | No git tags, so it can only be pinned by commit |
 
 Because of the last two rows, and because the OpenWrt build is offline, vendor an
 unmodified copy under `modules/n2k/src/third_party/` with its license and commit.
 Our wrapper header neutralizes `__attribute__` around the include on MSVC only.
-Also offer that fix upstream.
 
 The library is `.cpp` files, while our modules are header-only. `SignalKMini::n2k`
 therefore becomes our first compiled CMake target, and the exported package can no
@@ -137,7 +137,8 @@ since the last publish. A full table rejects new instances and counts them.
 | `TankData` | type, level, capacity | 127505 | `tanks.<type>.<n>` | 16 / 6 |
 | `ZoneEnvData` | temperature, humidity, pressure, set temperature | 130312–130314, 130316 | `environment.inside.<zone>` and others | 16 / 6 |
 
-Measured in phase 1: the ESP32 tables take 3.8 KB, with one AC bus on ESP32.
+Measured in phase 1: the ESP32 tables take 3.8 KB, with one AC bus on ESP32, and
+16 KB of flash. The firmwares now use 59% and 71% of the application partition.
 
 The current `propulsion.revolutions` (RPM sentence and SeaTalk) stays as it is and
 keeps publishing `propulsion.main`, so existing clients see no change.
@@ -173,17 +174,17 @@ Signal K `values` for instance paths is left for later.
 
 ## PGN coverage
 
-The library parses 44 of the 64 PGNs that `n2k-signalk` has a numbered mapping for.
+We parse all fields ourselves. The library parses 44 of the 64 PGNs that
+`n2k-signalk` has a numbered mapping for, and it does not recognise the "error" and
+"reserved" codes. Separate code also lets the library build the test messages.
 
 1. **Navigation** (phase 2): 126992, 127245, 127250, 127251, 127257, 127258, 128259,
    128267, 128275, 129025, 129026, 129029, 129283, 129284, 129539, 129540, 130306,
-   130310, 130311.
+   130310, 130311, 129291, 130577.
 2. **Engines, power, tanks, environment** (phase 2): the PGNs in the table above.
-   127503, 127504, 127509 and 127511 need our own field parsing.
 3. **AIS** (phase 2): 129038–129041, 129793, 129794, 129798, 129801, 129802, 129809,
-   129810. 129040, 129793, 129798 and 129801 need our own parsing. Extract the target update logic now inside the NMEA 0183 AIS decoder so
-   both protocols share it.
-4. **Later** (phase 6): 127750 converters, 129285 route, 129291 current, 126983 and 126985 alerts,
+   129810. Both protocols share the target update logic.
+4. **Later** (phase 6): 127750 converters, 129285 route, 126983 and 126985 alerts,
    129808 DSC, J1939 engine PGNs, and Raymarine, Simrad, Navico and Fusion
    proprietary PGNs.
 
@@ -197,6 +198,9 @@ Points that need explicit tests:
 - 127250 heading and 129026 course may be true or magnetic.
 - Fast-packet PGNs unknown to the library must be registered, or YD RAW and CAN
   reassembly drops them.
+
+For phase 3: publish after each message rather than after each read. The publisher
+skips a position that another device's message replaced before it was sent.
 
 ## Phases
 
@@ -215,7 +219,8 @@ Each phase is one or more pull requests and leaves all platforms building.
 
 - **Decoder:** build messages with the library's `SetN2k*` functions, plus real
   captures. Messages built by the same library cannot reveal a shared mistake, so
-  captures checked against `n2k-signalk` results are required for each PGN group.
+  captures are compared with the results of `n2k-signalk`. Phase 2 did this locally
+  with the captures and generated messages for most PGNs; it is not part of CI.
 - **Streams:** split input at every byte, lost and reordered fast-packet frames, bad
   checksums, oversized lengths and two devices interleaved.
 - **CAN:** an in-memory bus always runs. Add a `vcan` test that is skipped where the
@@ -227,7 +232,6 @@ Each phase is one or more pull requests and leaves all platforms building.
 
 | Risk | Response |
 |---|---|
-| MSVC rejects more than `__attribute__` | Build the library in Windows CI as the first commit of phase 2 |
 | ESP32 flash and RAM | The library is about 110 KB of code on x86-64 before unused parts are removed. Record firmware size in phases 1, 2 and 4, and disable the connector at build time if needed |
 | ESP32 limits of 8 `FixHistory` receivers and 8 source values | Only devices that send a position use `FixHistory`. Report overflow and raise limits only if measured |
 | A faulty transmitter can disturb a boat's bus | Transmit is separate, opt-in and last |
