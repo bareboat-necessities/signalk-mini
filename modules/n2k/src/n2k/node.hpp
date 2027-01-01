@@ -77,6 +77,7 @@ public:
         if (frame.size > 8 || (destination != 0xff && destination != GetN2kSource())) return;
         if (page_one ? format != 0xED : format != 0xE8 && format != 0xEA && format != 0xEB && format != 0xEC && format != 0xEE) return;
         if (!allowed(format, frame)) return;
+        drop_old();
         frame_ = &frame;
         ParseMessages();
         frame_ = nullptr;
@@ -84,15 +85,8 @@ public:
 
     // Call this often, 50 times a second or more, for all that is due.
     void poll() {
+        drop_old();
         ParseMessages();
-        if (stalled_ && !refused_) {
-            stalled_ = false;
-            restart(); // others did not see the last claim in time
-        } else if (refused_ && N2kHasElapsed(refused_since_, StallTime, N2kMillis())) {
-            // Nobody wants old values later. Only the new claim waits now.
-            restart();
-            stalled_ = refused_;
-        }
     }
 
     // Forgets what still waits and claims the address again, after the
@@ -100,20 +94,23 @@ public:
     void restart() {
         if (OpenState != os_Open) return;
         CANSendFrameBufferRead = CANSendFrameBufferWrite;
-        refused_ = stalled_ = false;
+        refused_ = claimed_ = false;
         Restart();
     }
 
-    // The address on the bus, or NoAddress while there is none.
+    // The address on the bus, or NoAddress while there is none. Other devices
+    // have 250 ms to object once they see the claim.
     uint8_t address() {
-        return OpenState == os_Open && !stalled_ && !IsAddressClaimStarted(0) && GetN2kSource() <= MaxAddress ? GetN2kSource() : NoAddress;
+        return OpenState == os_Open && !IsAddressClaimStarted(0) && may_use(GetN2kSource()) ? GetN2kSource() : NoAddress;
     }
 
     // Sends a message from address(), whatever source it has. Returns false,
     // and sends nothing of it, without an address, for an invalid message, or
     // when the bus does not take the messages from before. Messages that the
-    // bus does not take within a second are lost.
+    // bus does not take within a second, or before another device takes the
+    // address, are lost.
     bool send(const tN2kMsg& message) {
+        drop_old();
         if (message.DataLen < 0 || message.DataLen > tN2kMsg::MaxDataLen || message.IsTPMessage() || address() == NoAddress) return false;
         const int frames = message.DataLen <= 8 && !IsFastPacket(message) ? 1 : message.DataLen > 6 ? (message.DataLen - 7) / 7 + 2 : 1;
         const int waiting = (CANSendFrameBufferWrite + MaxCANSendFrames - CANSendFrameBufferRead) % MaxCANSendFrames;
@@ -125,6 +122,7 @@ private:
     static constexpr uint8_t MessagesAtOnce = 4;
     static constexpr uint16_t FrameBuffer = 64;
     static constexpr uint32_t StallTime = 1000;
+    static constexpr uint32_t ClaimTime = 250;
     static constexpr int ReservedFrames = 8; // for the node itself
 
     // Keeps out what the library would only ignore, or even misread.
@@ -141,19 +139,39 @@ private:
         return true;
     }
 
+    // Whether the bus has had the claim of this address for long enough.
+    bool may_use(uint8_t address) const {
+        return claimed_ && claimed_address_ == address && address <= MaxAddress && N2kHasElapsed(claimed_at_, ClaimTime, N2kMillis());
+    }
+
+    // Nobody wants old values later. Call this before anything that may send.
+    void drop_old() {
+        if (refused_ && N2kHasElapsed(refused_since_, StallTime, N2kMillis())) restart();
+    }
+
     bool CANOpen() override { return true; }
     bool CANSendFrame(unsigned long id, unsigned char size, const unsigned char* data, bool) override {
         CanFrame frame;
         frame.id = static_cast<uint32_t>(id);
         frame.size = size > 8 ? 8 : size;
         memcpy(frame.data, data, frame.size);
-        if (sink_(context_, frame)) {
-            refused_ = false;
-            return true;
+        const uint8_t source = static_cast<uint8_t>(id);
+        const bool claim = (id >> 16 & 0x1ff) == 0xEE;
+        // It may have waited until the address was another one. "true" makes
+        // the library forget it.
+        if (source != GetN2kSource() || (!claim && !may_use(source))) return true;
+        if (!sink_(context_, frame)) {
+            if (!refused_) refused_since_ = N2kMillis();
+            refused_ = true;
+            return false;
         }
-        if (!refused_) refused_since_ = N2kMillis();
-        refused_ = true;
-        return false;
+        refused_ = false;
+        if (claim && (!claimed_ || claimed_address_ != source)) {
+            claimed_ = true;
+            claimed_address_ = source;
+            claimed_at_ = N2kMillis();
+        }
+        return true;
     }
     bool CANGetFrame(unsigned long& id, unsigned char& size, unsigned char* data) override {
         if (!frame_) return false;
@@ -169,7 +187,9 @@ private:
     const CanFrame* frame_ = nullptr;
     uint32_t refused_since_ = 0;
     bool refused_ = false; // the sink did not take the last frame
-    bool stalled_ = false; // and has not for StallTime
+    uint32_t claimed_at_ = 0;
+    uint8_t claimed_address_ = NoAddress;
+    bool claimed_ = false; // the sink took the claim of claimed_address_
     tProductInformation product_;
     tN2kGroupFunctionHandlerForPGN60928 name_{this};
     tN2kGroupFunctionHandlerForPGN126464 lists_{this};

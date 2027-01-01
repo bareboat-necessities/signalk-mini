@@ -241,6 +241,62 @@ void bus_stops() {
     REQUIRE(!bus.find(127508, 40) && node.send(battery(14)) && bus.sees(127508, 40));
 }
 
+void wait_ms(int milliseconds) { std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds)); }
+
+// A claim counts from the time that it is on the bus.
+void claim_waits() {
+    Bus bus;
+    bus.works = false;
+    n2k::Node& node = bus.add(40, 7);
+    REQUIRE(!bus.wait([&] { return node.address() != n2k::NoAddress || node.send(battery(12)); }, 800));
+    bus.works = true;
+    REQUIRE(bus.sees(60928, 40));
+    REQUIRE(!bus.wait([&] { return node.address() != n2k::NoAddress || node.send(battery(12)); }, 200));
+    REQUIRE(bus.wait([&] { return node.address() == 40; }));
+    REQUIRE(!bus.find(127508, 40));
+}
+
+// What waits with an address that another device took is not sent.
+void address_lost_while_waiting() {
+    Bus bus;
+    n2k::Node& node = bus.add(40, 7);
+    REQUIRE(bus.wait([&] { return node.address() == 40; }));
+    bus.works = false;
+    REQUIRE(node.send(battery(12)));
+    n2k::CanFrame claim; // all zero, the lowest name
+    claim.id = 6u << 26 | 60928u << 8 | 255u << 8 | 40;
+    claim.size = 8;
+    node.receive(claim);
+    REQUIRE(node.address() == n2k::NoAddress);
+    bus.works = true;
+    bus.seen.clear();
+    REQUIRE(bus.wait([&] { return node.address() == 41; }));
+    REQUIRE(bus.find(60928, 41) && !bus.find(127508, 40) && !bus.find(127508, 41));
+}
+
+// Old messages are not sent either if the bus works again just before the
+// next call, whichever that is.
+void bus_returns_late() {
+    for (int call = 0; call < 3; ++call) {
+        Bus bus;
+        n2k::Node& node = bus.add(40, 7);
+        REQUIRE(bus.wait([&] { return node.address() == 40; }));
+        bus.works = false;
+        REQUIRE(node.send(battery(12)));
+        wait_ms(1100);
+        bus.works = true;
+        bus.seen.clear();
+        n2k::CanFrame claim;
+        claim.id = 6u << 26 | 60928u << 8 | 255u << 8 | 30;
+        claim.size = 8;
+        if (call == 0) node.poll();
+        if (call == 1) node.receive(claim);
+        if (call == 2) REQUIRE(!node.send(battery(13)));
+        REQUIRE(bus.wait([&] { return node.address() == 40; }));
+        REQUIRE(bus.find(60928, 40) && !bus.find(127508, 40));
+    }
+}
+
 void invalid_input() {
     Bus bus;
     n2k::Node& node = bus.add(255, 0xffffffff);
@@ -290,6 +346,9 @@ int main() {
     same_address();
     commanded_address();
     bus_stops();
+    claim_waits();
+    address_lost_while_waiting();
+    bus_returns_late();
     invalid_input();
     std::printf("NMEA 2000 node tests passed\n");
     return 0;
