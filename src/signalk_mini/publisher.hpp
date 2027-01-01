@@ -308,7 +308,8 @@ private:
         const char* base = label_for_source(id.source);
         if (!id.peer) return base;
         snprintf(buffer, sizeof(buffer), "%.72s-%llu", base ? base : "signalk-mini",
-                 static_cast<unsigned long long>(id.peer));
+                 static_cast<unsigned long long>(peer_number(config_.connectors, config_.connector_count,
+                                                            static_cast<size_t>(id.source) - FirstConnectorSourceId, id.peer)));
         return buffer;
     }
 

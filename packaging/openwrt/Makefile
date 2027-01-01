@@ -41,6 +41,7 @@ define Package/signalk-mini/install
 	$(INSTALL_BIN) ./signalk-mini.init $(1)/etc/init.d/signalk-mini
 	$(INSTALL_CONF) ./source/examples/linux/signalk-mini.conf $(1)/etc/signalk-mini/
 	$(INSTALL_DATA) ./source/ArduinoJson/LICENSE.txt $(1)/usr/share/doc/signalk-mini/ArduinoJson.txt
+	$(INSTALL_DATA) ./source/modules/n2k/src/third_party/nmea2000/LICENSE $(1)/usr/share/doc/signalk-mini/NMEA2000.txt
 	$(INSTALL_DATA) ./source/LICENSE ./source/docs/native.md $(1)/usr/share/doc/signalk-mini/
 endef
 

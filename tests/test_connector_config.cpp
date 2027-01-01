@@ -24,7 +24,11 @@ static std::string write_config() {
         "   tcp_client={host=\"127.0.0.1\";port=4242;}; ubx={configure_receiver=false;};\n"
         "   reconnect={enabled=true;initial_delay_ms=25;maximum_delay_ms=200;}; },\n"
         " { enabled=false; label=\"gpsd\"; protocol=\"gpsd\"; transport=\"tcp_client\";\n"
-        "   tcp_client={host=\"127.0.0.1\";port=2947;}; gpsd={device=\"/dev/ttyACM0\";include_sky=false;include_gst=true;}; }\n"
+        "   tcp_client={host=\"127.0.0.1\";port=2947;}; gpsd={device=\"/dev/ttyACM0\";include_sky=false;include_gst=true;}; },\n"
+        " { enabled=true; label=\"can\"; protocol=\"nmea2000\"; transport=\"can\"; can={interface=\"vcan1\";}; nmea2000={format=\"can\";}; },\n"
+        " { enabled=true; label=\"ngt\"; protocol=\"nmea2000\"; transport=\"serial\"; serial={device=\"/dev/a\";}; nmea2000={format=\"actisense\";}; },\n"
+        " { enabled=true; label=\"ydnu\"; protocol=\"nmea2000\"; transport=\"serial\"; serial={device=\"/dev/b\";}; nmea2000={format=\"ydraw\";}; },\n"
+        " { enabled=true; label=\"w2k\"; protocol=\"nmea2000\"; transport=\"udp\"; udp={listen_port=2002;}; nmea2000={format=\"n2k_ascii\";}; }\n"
         ");\n";
     out.close();
     return path;
@@ -36,7 +40,7 @@ int main() {
     std::string error;
     REQUIRE(loader.load_file(path.c_str(), error));
     ::unlink(path.c_str());
-    REQUIRE(loader.config.connector_count == 2);
+    REQUIRE(loader.config.connector_count == 6);
     REQUIRE(std::string(loader.config.identity.signalk_version) == "1.8.2");
     REQUIRE(std::string(loader.config.identity.self) == "vessels.urn:mrn:signalk:uuid:11111111-2222-4333-8444-555555555555");
     REQUIRE(!loader.config.publisher.send_current_values_on_connect);
@@ -57,5 +61,18 @@ int main() {
     REQUIRE(std::string(gpsd.protocol.gpsd.device) == "/dev/ttyACM0");
     REQUIRE(!gpsd.protocol.gpsd.include_sky);
     REQUIRE(gpsd.protocol.gpsd.include_gst);
+
+    using signalk_mini::ConnectorTransport;
+    using signalk_mini::Nmea2000Format;
+    const auto* n2k = loader.config.connectors + 2;
+    const Nmea2000Format formats[] = {Nmea2000Format::Can, Nmea2000Format::Actisense, Nmea2000Format::YdRaw, Nmea2000Format::N2kAscii};
+    const ConnectorTransport transports[] = {ConnectorTransport::Can, ConnectorTransport::Serial, ConnectorTransport::Serial, ConnectorTransport::Udp};
+    for (int i = 0; i < 4; ++i) {
+        REQUIRE(n2k[i].protocol.kind == signalk_mini::ConnectorProtocol::Nmea2000);
+        REQUIRE(n2k[i].protocol.nmea2000.format == formats[i] && n2k[i].transport.kind == transports[i]);
+    }
+    REQUIRE(std::string(n2k[0].transport.can.interface_name) == "vcan1");
+    REQUIRE(n2k[1].transport.serial.baud == 115200 && n2k[2].transport.serial.baud == 38400);
+    REQUIRE(n2k[3].transport.udp.listen_port == 2002);
     return 0;
 }

@@ -5,6 +5,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <vector>
 
 #include <n2k.hpp>
 
@@ -14,9 +15,9 @@
 
 namespace signalk_mini {
 
-// Feeds complete NMEA 2000 messages to the model. Every device on the bus is a
-// receiver of its own: the peer is its bus address plus one, because peer 0
-// stands for the connector itself.
+// Feeds the complete NMEA 2000 messages of one connector to the model. Every
+// device on the bus is a receiver of its own: the peer is its bus address plus
+// one, because peer 0 stands for the connector itself.
 template<typename Real, size_t QueueCapacity = DefaultModelChangeQueueCapacity>
 class Nmea2000Input {
 public:
@@ -30,6 +31,10 @@ public:
     bool feed(const n2k::Message& message, SourceId connector, uint64_t now,
               ship_data_model::SensorSource source = ship_data_model::SensorSource::nmea2000) {
         const ReceiverId id = receiver(connector, message.source);
+        if (message.pgn == 60928) {
+            address_claimed(message, connector, now);
+            return true;
+        }
         const ship_data_model::AisReporter by{source, connector, now};
         auto& model = store_.model();
         // These carry no fix status. A device that has just reported the loss
@@ -44,6 +49,7 @@ public:
         const typename ModelStore<Real, QueueCapacity>::GnssReport gnss_before(model);
         const auto decoded = decoder_.decode(message, model, by);
         if (!decoded.known) return false;
+        device(message.source);
 
         if (message.pgn == 126992) {
             if (model.gnss.fix.timestamp_s.revision != fix_before.timestamp_s.revision)
@@ -67,7 +73,39 @@ public:
         return true;
     }
 
+    // The connection to the bus is gone, and with it every device on it.
+    void disconnect(SourceId connector, uint64_t now) {
+        for (const Device& known : devices_) store_.disconnect(receiver(connector, known.address), now);
+        devices_.clear();
+    }
+
 private:
+    struct Device {
+        uint8_t address;
+        uint64_t name; // 0 until it claims its address
+    };
+
+    Device& device(uint8_t address) {
+        for (Device& known : devices_) if (known.address == address) return known;
+        devices_.push_back({address, 0});
+        return devices_.back();
+    }
+
+    // Devices may swap addresses, so that an address no longer stands for the
+    // device that the model has values of.
+    void address_claimed(const n2k::Message& message, SourceId connector, uint64_t now) {
+        uint64_t name = 0;
+        if (!n2k::Fields(message).raw(0, 64, name) || !name) return;
+        for (Device& known : devices_) {
+            const bool here = known.address == message.source;
+            if (here ? known.name && known.name != name : known.name == name) {
+                store_.disconnect(receiver(connector, known.address), now);
+                known.name = 0;
+            }
+        }
+        device(message.source).name = name;
+    }
+
     using Model = ship_data_model::DataModel<Real>;
     using Fix = ship_data_model::GnssData<Real>;
     static constexpr uint64_t LossPeriodUs = 10000000;
@@ -187,6 +225,7 @@ private:
 
     ModelStore<Real, QueueCapacity>& store_;
     n2k::Decoder<Real> decoder_;
+    std::vector<Device> devices_;
 };
 
 } // namespace signalk_mini

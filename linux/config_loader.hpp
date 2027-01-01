@@ -96,6 +96,7 @@ private:
         if (text == "i2c") return signalk_mini::ConnectorTransport::I2c;
         if (text == "digital_pin") return signalk_mini::ConnectorTransport::DigitalPin;
         if (text == "analog_pin") return signalk_mini::ConnectorTransport::AnalogPin;
+        if (text == "can") return signalk_mini::ConnectorTransport::Can;
         return signalk_mini::ConnectorTransport::None;
     }
 
@@ -172,6 +173,7 @@ private:
         load_nmea0183_protocol(connector_setting, connector);
         load_ubx_protocol(connector_setting, connector);
         load_gpsd_protocol(connector_setting, connector);
+        load_nmea2000_protocol(connector_setting, connector);
         load_reconnect(connector_setting, connector);
         load_transport(connector_setting, connector);
     }
@@ -214,6 +216,28 @@ private:
         read_bool(gpsd, "include_gst", connector.protocol.gpsd.include_gst);
     }
 
+    static signalk_mini::Nmea2000Format nmea2000_format_from_string(const char* value) {
+        const std::string text = value ? value : "";
+        if (text == "can") return signalk_mini::Nmea2000Format::Can;
+        if (text == "actisense") return signalk_mini::Nmea2000Format::Actisense;
+        if (text == "ydraw") return signalk_mini::Nmea2000Format::YdRaw;
+        if (text == "n2k_ascii") return signalk_mini::Nmea2000Format::N2kAscii;
+        return signalk_mini::Nmea2000Format::None;
+    }
+
+    static void load_nmea2000_protocol(config_setting_t* connector_setting, signalk_mini::ConnectorConfig& connector) {
+        if (connector.protocol.kind != signalk_mini::ConnectorProtocol::Nmea2000) return;
+        auto& format = connector.protocol.nmea2000.format;
+        if (connector.transport.kind == signalk_mini::ConnectorTransport::Can) format = signalk_mini::Nmea2000Format::Can;
+        config_setting_t* nmea2000 = config_setting_lookup(connector_setting, "nmea2000");
+        if (!nmea2000) nmea2000 = connector_setting;
+        const char* value = nullptr;
+        if (config_setting_lookup_string(nmea2000, "format", &value)) format = nmea2000_format_from_string(value);
+        // What the gateways are delivered with.
+        if (format == signalk_mini::Nmea2000Format::Actisense) connector.transport.serial.baud = 115200;
+        if (format == signalk_mini::Nmea2000Format::YdRaw) connector.transport.serial.baud = 38400;
+    }
+
     void load_reconnect(config_setting_t* connector_setting, signalk_mini::ConnectorConfig& connector) {
         config_setting_t* reconnect = config_setting_lookup(connector_setting, "reconnect");
         if (!reconnect) return;
@@ -235,6 +259,9 @@ private:
             break;
         case signalk_mini::ConnectorTransport::Udp:
             load_udp(connector_setting, connector);
+            break;
+        case signalk_mini::ConnectorTransport::Can:
+            load_can(connector_setting, connector);
             break;
         case signalk_mini::ConnectorTransport::I2c:
             load_i2c(connector_setting, connector);
@@ -286,6 +313,13 @@ private:
         if (config_setting_lookup_string(s, "remote_host", &value)) connector.transport.udp.remote_host = keep(value);
         read_u16(s, "remote_port", connector.transport.udp.remote_port);
         read_bool(s, "allow_broadcast", connector.transport.udp.allow_broadcast);
+    }
+
+    void load_can(config_setting_t* connector_setting, signalk_mini::ConnectorConfig& connector) {
+        const char* value = nullptr;
+        config_setting_t* s = config_setting_lookup(connector_setting, "can");
+        if (!s) s = connector_setting;
+        if (config_setting_lookup_string(s, "interface", &value)) connector.transport.can.interface_name = keep(value);
     }
 
     void load_i2c(config_setting_t* connector_setting, signalk_mini::ConnectorConfig& connector) {

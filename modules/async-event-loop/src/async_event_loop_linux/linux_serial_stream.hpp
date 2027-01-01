@@ -5,6 +5,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <termios.h>
@@ -51,6 +52,12 @@ public:
             ::close(fd_);
             fd_ = -1;
         }
+    }
+
+    // Whether the device was unplugged while open.
+    bool lost() const {
+        pollfd state{fd_, 0, 0};
+        return fd_ >= 0 && ::poll(&state, 1, 0) > 0 && (state.revents & (POLLHUP | POLLERR | POLLNVAL));
     }
 
     bool valid() const override { return fd_ >= 0; }

@@ -69,6 +69,7 @@ struct Bus {
     Bus() {
         connectors[0].label = "n2k";
         connectors[0].enabled = true;
+        connectors[0].protocol.kind = ConnectorProtocol::Nmea2000;
         config.connectors = connectors;
         config.connector_count = 1;
         publisher = std::make_unique<SignalKPublisher<float>>(*store, config);
@@ -83,15 +84,47 @@ struct Bus {
         return sink;
     }
 };
+
+// Devices on a bus may take another address at any time.
+void claimed_addresses() {
+    Bus bus;
+    auto claim = [&](uint8_t address, unsigned long number) {
+        SetN2kPGN60928(bus.msg, number, 2000, 130, 85, 4);
+        bus.send(address);
+    };
+    auto voltage = [&](uint8_t address, uint8_t instance, double volts) {
+        SetN2kPGN127508(bus.msg, instance, volts);
+        bus.send(address);
+    };
+    auto known = [&](uint8_t instance) { return bus.store->model().batteries.banks.find(instance) != nullptr; };
+    voltage(20, 1, 12);
+    claim(20, 1); // the first claim says who it has been all the time
+    claim(21, 2);
+    voltage(21, 2, 13);
+    claim(20, 1); // claims are repeated on request
+    REQUIRE(known(1) && known(2));
+    claim(30, 1); // moves
+    REQUIRE(!known(1) && known(2));
+    voltage(30, 1, 12);
+    claim(21, 1); // takes the address of the other one
+    REQUIRE(!known(1) && !known(2));
+    claim(21, 1);
+    voltage(21, 1, 12);
+    voltage(22, 3, 14);
+    REQUIRE(known(1) && known(3));
+    bus.input.disconnect(FirstConnectorSourceId, bus.now);
+    REQUIRE(!known(1) && !known(3));
+}
 } // namespace
 
 int main() {
+    claimed_addresses();
     Bus bus;
     // Two devices that report the same values stay apart.
     SetN2kPGN129025(bus.msg, 42.25, -70.5);
     bus.send(Gps);
     Sink sink = bus.publish();
-    REQUIRE(sink.text("n2k-21 navigation.position").find("42.25") != std::string::npos);
+    REQUIRE(sink.text("n2k-20 navigation.position").find("42.25") != std::string::npos);
     SetN2kPGN129025(bus.msg, 42.5, -70.75);
     bus.send(Plotter);
     SetN2kPGN130306(bus.msg, 1, 5, 1, N2kWind_Apparent);
@@ -113,19 +146,19 @@ int main() {
     SetN2kPGN129038(bus.msg, 1, N2kaisr_Initial, 367000001, 42.5, -70.5, true, false, 30, 1.0, 5.0, N2kaischannel_A_VDL_reception, 1.1, 0, N2kaisns_At_Anchor);
     bus.send(Plotter);
     sink = bus.publish();
-    REQUIRE(sink.text("n2k-22 navigation.position").find("42.5") != std::string::npos);
-    sink.near("n2k-21 environment.wind.speedApparent", 5);
-    sink.near("n2k-22 environment.wind.speedApparent", 7);
-    sink.near("n2k-22 environment.wind.angleApparent", 2);
-    sink.near("n2k-22 environment.wind.speedOverGround", 9);
-    sink.near("n2k-22 environment.wind.directionTrue", 3);
-    sink.near("n2k-21 electrical.batteries.0.voltage", 12.5);
-    sink.near("n2k-21 electrical.batteries.0.current", -5);
-    sink.near("n2k-22 electrical.batteries.1.voltage", 25);
-    sink.near("n2k-22 propulsion.port.revolutions", 30);
-    sink.near("n2k-22 tanks.fuel.2.currentLevel", 0.5);
-    sink.near("n2k-22 tanks.fuel.2.capacity", 0.4);
-    sink.near("n2k-22 environment.inside.refrigerator.temperature", 277.15);
+    REQUIRE(sink.text("n2k-21 navigation.position").find("42.5") != std::string::npos);
+    sink.near("n2k-20 environment.wind.speedApparent", 5);
+    sink.near("n2k-21 environment.wind.speedApparent", 7);
+    sink.near("n2k-21 environment.wind.angleApparent", 2);
+    sink.near("n2k-21 environment.wind.speedOverGround", 9);
+    sink.near("n2k-21 environment.wind.directionTrue", 3);
+    sink.near("n2k-20 electrical.batteries.0.voltage", 12.5);
+    sink.near("n2k-20 electrical.batteries.0.current", -5);
+    sink.near("n2k-21 electrical.batteries.1.voltage", 25);
+    sink.near("n2k-21 propulsion.port.revolutions", 30);
+    sink.near("n2k-21 tanks.fuel.2.currentLevel", 0.5);
+    sink.near("n2k-21 tanks.fuel.2.capacity", 0.4);
+    sink.near("n2k-21 environment.inside.refrigerator.temperature", 277.15);
     sink.near("n2k navigation.speedOverGround", 5); // of the AIS target
 
     // A lost fix withdraws the position of that device only.
@@ -137,8 +170,8 @@ int main() {
     SetN2kPGN129025(bus.msg, 42.25, -70.5);
     bus.send(Gps);
     sink = bus.publish();
-    REQUIRE(sink.text("n2k-21 navigation.position") == "null");
-    REQUIRE(sink.text("n2k-22 navigation.position").find("42.75") != std::string::npos);
+    REQUIRE(sink.text("n2k-20 navigation.position") == "null");
+    REQUIRE(sink.text("n2k-21 navigation.position").find("42.75") != std::string::npos);
     std::puts("NMEA 2000 to Signal K tests passed");
     return 0;
 }

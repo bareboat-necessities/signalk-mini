@@ -154,7 +154,9 @@ public:
         }
         if (len <= 0 || static_cast<size_t>(len) >= dst_size) return false;
         if (!peer) return true;
-        const int n = snprintf(dst + len, dst_size - len, "-%llu", static_cast<unsigned long long>(peer));
+        const int n = snprintf(dst + len, dst_size - len, "-%llu",
+                               static_cast<unsigned long long>(peer_number(config_.connectors, config_.connector_count,
+                                   static_cast<size_t>(source_id) - FirstConnectorSourceId, peer)));
         return n > 0 && static_cast<size_t>(n) < dst_size - len;
     }
 

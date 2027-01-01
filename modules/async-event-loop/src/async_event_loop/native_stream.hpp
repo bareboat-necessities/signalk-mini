@@ -10,6 +10,7 @@
 #include "async_event_loop_windows/serial_stream.hpp"
 #else
 #include <unistd.h>
+#include "async_event_loop_linux/linux_can_stream.hpp"
 #include "async_event_loop_linux/linux_fd_stream.hpp"
 #include "async_event_loop_linux/linux_serial_stream.hpp"
 #endif

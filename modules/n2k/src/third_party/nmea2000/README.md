@@ -12,5 +12,6 @@ To update, replace these files with those of a newer commit and change the
 version above. Do not edit them: what a compiler needs is set up in
 `../../n2k/library.hpp` and `CMakeLists.txt`.
 
-The library never frees the memory of a `tNMEA2000` node. Create a node once and
-keep it for the life of the program.
+The library never frees the memory of a `tNMEA2000` node. `n2k::FrameAssembler`
+in `../../n2k/can_frames.hpp` does so for a listening node. Create any other node
+once and keep it for the life of the program.

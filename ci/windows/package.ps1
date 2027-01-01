@@ -15,6 +15,7 @@ cmake --install build-release --prefix $stage --component Runtime
 New-Item -ItemType Directory -Force $stage, dist | Out-Null
 Copy-Item build-release/signalk-mini.exe, build-release/*.dll, examples/linux/signalk-mini.conf, LICENSE, packaging/README.txt, docs/native.md $stage
 Copy-Item build-release/_deps/arduinojson-src/LICENSE.txt "$stage/ArduinoJson.txt"
+Copy-Item modules/n2k/src/third_party/nmea2000/LICENSE "$stage/NMEA2000.txt"
 foreach ($lib in "libevent","libconfig") {
     Copy-Item "$prefix/share/$lib/copyright" "$stage/$lib.txt"
 }

@@ -26,6 +26,7 @@ mkdir -p "$root"/{DEBIAN,etc/signalk-mini,usr/bin,usr/lib/systemd/system} "$docs
 install -s build-release/signalk-mini "$stage/$name/signalk-mini"
 cp LICENSE packaging/README.txt docs/native.md examples/linux/signalk-mini.conf "$stage/$name/"
 cp "$JSON_SOURCE/LICENSE.txt" "$stage/$name/ArduinoJson.txt"
+cp modules/n2k/src/third_party/nmea2000/LICENSE "$stage/$name/NMEA2000.txt"
 for package in libevent-2.1-7t64 libconfig11; do
     cp "/usr/share/doc/$package/copyright" "$stage/$name/$package.txt"
 done
