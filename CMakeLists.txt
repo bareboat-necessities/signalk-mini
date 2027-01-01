@@ -83,6 +83,26 @@ mini_component(store src SignalKMiniTargets signalk_mini_model)
 mini_component(seatalk modules/seatalk/src SignalKMiniTargets signalk_mini_store)
 mini_component(nmea0183 modules/nmea0183/src SignalKMiniTargets signalk_mini_seatalk)
 mini_component(ubx modules/ubx/src SignalKMiniTargets signalk_mini_store)
+
+# The NMEA2000 library is the only compiled part. Its warnings are not ours to fix.
+file(GLOB _n2k_library CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/modules/n2k/src/third_party/nmea2000/*.cpp")
+add_library(signalk_mini_n2k STATIC ${_n2k_library} modules/n2k/src/n2k/platform.cpp)
+add_library(SignalKMini::n2k ALIAS signalk_mini_n2k)
+set_target_properties(signalk_mini_n2k PROPERTIES EXPORT_NAME n2k POSITION_INDEPENDENT_CODE ON)
+target_compile_features(signalk_mini_n2k PUBLIC cxx_std_17)
+target_include_directories(signalk_mini_n2k PUBLIC
+  "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/modules/n2k/src>"
+  "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+target_link_libraries(signalk_mini_n2k PUBLIC signalk_mini_store)
+if(MSVC)
+  target_compile_options(signalk_mini_n2k PRIVATE /w "/FI${CMAKE_CURRENT_SOURCE_DIR}/modules/n2k/src/n2k/msvc_attributes.hpp")
+else()
+  target_compile_options(signalk_mini_n2k PRIVATE -w)
+endif()
+install(TARGETS signalk_mini_n2k EXPORT SignalKMiniTargets
+  ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT Development)
+install(DIRECTORY modules/n2k/src/ DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+  FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h" PATTERN "*.tpp" PATTERN "LICENSE")
 install(EXPORT SignalKMiniTargets NAMESPACE SignalKMini:: DESTINATION "${package_dir}")
 
 if(SIGNALK_MINI_JSON)
@@ -119,7 +139,7 @@ endif()
 configure_package_config_file(cmake/SignalKMiniConfig.cmake.in
   "${CMAKE_CURRENT_BINARY_DIR}/SignalKMiniConfig.cmake" INSTALL_DESTINATION "${package_dir}")
 write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/SignalKMiniConfigVersion.cmake"
-  COMPATIBILITY SameMinorVersion ARCH_INDEPENDENT)
+  COMPATIBILITY SameMinorVersion)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/SignalKMiniConfig.cmake"
               "${CMAKE_CURRENT_BINARY_DIR}/SignalKMiniConfigVersion.cmake" DESTINATION "${package_dir}")
 
@@ -127,6 +147,9 @@ if(_standalone AND BUILD_TESTING)
   add_executable(test_bbn_selection tests/test_bbn_selection.cpp)
   target_link_libraries(test_bbn_selection PRIVATE SignalKMini::nmea0183 SignalKMini::ubx)
   add_test(NAME test_bbn_selection COMMAND test_bbn_selection)
+  add_executable(test_n2k_library tests/test_n2k_library.cpp)
+  target_link_libraries(test_n2k_library PRIVATE SignalKMini::n2k)
+  add_test(NAME test_n2k_library COMMAND test_n2k_library)
   add_executable(test_bbn_edges tests/test_bbn_edges.cpp)
   target_compile_features(test_bbn_edges PRIVATE cxx_std_20)
   target_link_libraries(test_bbn_edges PRIVATE SignalKMini::nmea0183 SignalKMini::ubx)

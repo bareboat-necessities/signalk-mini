@@ -4,7 +4,7 @@ sketch=signalk-$1
 version=$(sed -n 's/^version=//p' library.properties)
 name=$sketch-$version
 libs=(--library .)
-for module in async-event-loop data-model nmea0183 seatalk ubx; do
+for module in async-event-loop data-model nmea0183 seatalk ubx n2k; do
     libs+=(--library "modules/$module")
 done
 mkdir -p dist
