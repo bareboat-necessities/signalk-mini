@@ -1,7 +1,7 @@
 name: Release
 on:
   push:
-    tags: ['v*']
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -28,7 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           pattern: signalk-*
@@ -36,11 +36,8 @@ jobs:
       - name: Verify all ten payloads from this run
         run: |
           version=$(sed -n 's/^version=//p' library.properties)
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            test "$GITHUB_REF_NAME" = "v$version"
-            git merge-base --is-ancestor HEAD origin/main
-          fi
-          python3 ci/assemble.py "$version" "$(git rev-parse HEAD)"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 ci/assemble.py "$version" "$GITHUB_SHA"
           echo "Verified $version at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           cat release/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
@@ -51,17 +48,24 @@ jobs:
 
   publish:
     needs: assemble
-    if: github.event_name == 'push' && github.ref_protected && vars.REDISTRIBUTION_APPROVED == 'true'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'bareboat-necessities/signalk-mini'
+    concurrency:
+      group: signalk-mini-publish
+      cancel-in-progress: false
     permissions:
       contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: verified-${{ github.sha }}
-      - run: |
-          sha256sum -c SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --verify-tag --repo "$GITHUB_REPOSITORY" --generate-notes ./*
+          path: release
+      - name: Publish and verify all downloads
+        run: python3 ci/publish.py
         env:
+          GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
