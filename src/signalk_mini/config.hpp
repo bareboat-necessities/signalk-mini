@@ -102,7 +102,7 @@ struct GpsdProtocolConfig {
 // How the NMEA 2000 messages arrive.
 enum class Nmea2000Format : uint8_t {
     None = 0,
-    Can,       // SocketCAN, with the can transport
+    Can,       // SocketCAN or the controller of an ESP32, with the can transport
     Actisense, // binary: NGT-1, NGX-1, W2K-1
     YdRaw,     // RAW text: Yacht Devices YDWG-02, YDEN-02, YDNU-02
     N2kAscii,  // text: Actisense W2K-1
@@ -153,7 +153,11 @@ struct PinTransportConfig {
 };
 
 struct CanTransportConfig {
-    const char* interface_name = "can0";
+    const char* interface_name = "can0"; // on Linux
+    // On ESP32, where the CAN transceiver is connected. Without tx_pin,
+    // which needs ESP-IDF 5.5.2, keep the transmit input of the transceiver high.
+    int8_t rx_pin = -1;
+    int8_t tx_pin = -1;
 };
 
 struct ConnectorTransportConfig {
@@ -204,6 +208,19 @@ inline ConnectorConfig make_default_nmea0183_udp_listener_connector() {
     connector.transport.udp.listen_host = "0.0.0.0";
     connector.transport.udp.listen_port = 10110;
     connector.transport.udp.allow_broadcast = true;
+    return connector;
+}
+
+// An NMEA 2000 network on the CAN controller of an ESP32. It only listens.
+inline ConnectorConfig make_nmea2000_can_connector(int8_t rx_pin, int8_t tx_pin, const char* label = "n2k") {
+    ConnectorConfig connector;
+    connector.enabled = true;
+    connector.label = label;
+    connector.protocol.kind = ConnectorProtocol::Nmea2000;
+    connector.protocol.nmea2000.format = Nmea2000Format::Can;
+    connector.transport.kind = ConnectorTransport::Can;
+    connector.transport.can.rx_pin = rx_pin;
+    connector.transport.can.tx_pin = tx_pin;
     return connector;
 }
 

@@ -6,10 +6,20 @@
 #if defined(ARDUINO)
 #include <Arduino.h>
 #include "async_event_loop_arduino/arduino_serial_stream.hpp"
+// Arduino cores before ESP-IDF 5.5, and a few chips, lack this CAN driver.
+#if defined(ESP32) && __has_include(<esp_twai_onchip.h>)
+#include <esp_idf_version.h>
+#include <soc/soc_caps.h>
+#if SOC_TWAI_SUPPORTED
+#define ASYNC_EVENT_LOOP_HAS_CAN 1
+#include "async_event_loop_arduino/esp32_can_stream.hpp"
+#endif
+#endif
 #elif defined(_WIN32)
 #include "async_event_loop_windows/serial_stream.hpp"
 #else
 #include <unistd.h>
+#define ASYNC_EVENT_LOOP_HAS_CAN 1
 #include "async_event_loop_linux/linux_can_stream.hpp"
 #include "async_event_loop_linux/linux_fd_stream.hpp"
 #include "async_event_loop_linux/linux_serial_stream.hpp"
@@ -19,6 +29,9 @@ namespace async_event_loop {
 
 #if defined(ARDUINO)
 using NativeSerialStream = ArduinoSerialStream;
+#if defined(ASYNC_EVENT_LOOP_HAS_CAN)
+using NativeCanStream = Esp32CanStream;
+#endif
 
 class NativeConsoleStream final : public IByteStream {
 public:
@@ -39,6 +52,7 @@ private:
 using NativeSerialStream = WindowsSerialStream;
 #else
 using NativeSerialStream = LinuxSerialStream;
+using NativeCanStream = LinuxCanStream;
 
 class NativeConsoleStream final : public IByteStream {
 public:

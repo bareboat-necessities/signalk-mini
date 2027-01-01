@@ -216,11 +216,11 @@ The optional `device` filter keeps one connector mapped to one logical GPS sourc
 
 ## NMEA 2000 connectors
 
-NMEA 2000 input is available on Linux and Windows with `protocol = "nmea2000"`. It only listens: it never sends to the bus and does not claim an address. `nmea2000.format` says what the connection carries:
+NMEA 2000 input is available on Linux, Windows and [ESP32](#nmea-2000-on-esp32) with `protocol = "nmea2000"`. It only listens: it never sends to the bus and does not claim an address. `nmea2000.format` says what the connection carries:
 
 | `format` | Typical device | `transport` |
 |---|---|---|
-| `can` | SocketCAN interface, Linux only | `can` |
+| `can` | SocketCAN interface on Linux, built-in controller on ESP32 | `can` |
 | `actisense` | Actisense NGT-1, W2K-1 in its binary mode | `serial` (115200 baud), `tcp_client`, `udp` |
 | `ydraw` | Yacht Devices YDNU-02, or YDEN-02 and YDWG-02 in RAW mode | `serial` (38400 baud), `tcp_client`, `udp` |
 | `n2k_ascii` | Actisense W2K-1 in N2K ASCII mode | `tcp_client`, `udp`, `serial` (115200 baud) |
@@ -400,7 +400,38 @@ app.ubx().feed_octets(bytes, length, signalk_mini::SourceId(2), micros());
 
 Use `make_sketch_owned_io_config(...)` for this mode. It disables configured core connectors by setting `connectors = nullptr` and `connector_count = 0`, while keeping the Signal K TCP server and publisher enabled.
 
-The AtomS3R sketch uses this mode. Core UDP/TCP/serial connector runtime support is still Linux-first; Arduino WiFi TCP serving is enabled for the main Signal K server, but Arduino UDP listener connectors are not enabled by the core connector abstraction yet.
+### NMEA 2000 on ESP32
+
+The CAN controller in the ESP32 (TWAI) receives NMEA 2000 through a CAN transceiver. Arduino core 4.0.0 is used in CI; a core without the `esp_twai_onchip.h` driver reports the connector as unsupported. Both example sketches have the connector, off by default. To turn it on, put these lines in `signalk_atoms3r_wifi_secret.h` or `signalk_esp32s3_wifi_secret.h` next to the sketch:
+
+```cpp
+#define SIGNALK_N2K_CAN 1
+```
+
+For other pins than these defaults, also define `SIGNALK_CAN_TX_PIN` and `SIGNALK_CAN_RX_PIN` there.
+
+| Sketch | Default TX, RX | Transceiver |
+|---|---|---|
+| AtomS3R | 5, 6 | M5Stack Atomic CAN Base |
+| ESP32-S3 | 4, 5 | any transceiver with 3.3 V logic; choose free pins of your board |
+
+TX goes to TXD of the transceiver and RX to its RXD. In a sketch of your own, use `make_nmea2000_can_connector(rx_pin, tx_pin)`:
+
+```cpp
+const signalk_mini::ConnectorConfig connectors[] = {signalk_mini::make_nmea2000_can_connector(6, 5)};
+config.connectors = connectors;
+config.connector_count = 1;
+```
+
+- The controller is in listen-only mode: it sends nothing, not even the acknowledge bit. A frame that no other device acknowledges is not received, so a test on the bench needs at least two other devices on the bus.
+- An NMEA 2000 network has its own terminators. Do not add one at the transceiver.
+- 256 frames are buffered, about 140 ms of a full bus, while the sketch does other work. `app.nmea2000_message_count()` counts messages, and `app.nmea2000_error_count()` frames that came when this buffer was full.
+- The gateway formats work over `tcp_client`. `udp` and `serial` are not available for NMEA 2000 on ESP32.
+- A model on ESP32 holds 2 engines, 4 batteries and 6 tanks.
+
+### Other connectors
+
+The AtomS3R sketch uses sketch-owned input for NMEA 0183. Core UDP/TCP/serial connector runtime support is still Linux-first; Arduino WiFi TCP serving is enabled for the main Signal K server, but Arduino UDP listener connectors are not enabled by the core connector abstraction yet.
 
 ## Build
 
