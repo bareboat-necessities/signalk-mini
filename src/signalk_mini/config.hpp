@@ -76,6 +76,7 @@ enum class ConnectorTransport : uint8_t {
     I2c,
     DigitalPin,
     AnalogPin,
+    Can,
 };
 
 struct ConnectorAccessConfig {
@@ -98,11 +99,25 @@ struct GpsdProtocolConfig {
     bool include_gst = true;
 };
 
+// How the NMEA 2000 messages arrive.
+enum class Nmea2000Format : uint8_t {
+    None = 0,
+    Can,       // SocketCAN, with the can transport
+    Actisense, // binary: NGT-1, NGX-1, W2K-1
+    YdRaw,     // RAW text: Yacht Devices YDWG-02, YDEN-02, YDNU-02
+    N2kAscii,  // text: Actisense W2K-1
+};
+
+struct Nmea2000ProtocolConfig {
+    Nmea2000Format format = Nmea2000Format::None;
+};
+
 struct ConnectorProtocolConfig {
     ConnectorProtocol kind = ConnectorProtocol::None;
     Nmea0183ProtocolConfig nmea0183;
     UbxProtocolConfig ubx;
     GpsdProtocolConfig gpsd;
+    Nmea2000ProtocolConfig nmea2000;
 };
 
 struct TcpClientTransportConfig {
@@ -137,6 +152,10 @@ struct PinTransportConfig {
     uint8_t pin = 0;
 };
 
+struct CanTransportConfig {
+    const char* interface_name = "can0";
+};
+
 struct ConnectorTransportConfig {
     ConnectorTransport kind = ConnectorTransport::None;
     TcpClientTransportConfig tcp_client;
@@ -146,6 +165,7 @@ struct ConnectorTransportConfig {
     I2cTransportConfig i2c;
     PinTransportConfig digital_pin;
     PinTransportConfig analog_pin;
+    CanTransportConfig can;
 };
 
 inline bool default_nmea0183_validate_checksum(ConnectorTransport transport) {
@@ -198,6 +218,12 @@ struct SignalKMiniConfig {
     const ConnectorConfig* connectors = default_connector_configs;
     size_t connector_count = sizeof(default_connector_configs) / sizeof(default_connector_configs[0]);
 };
+
+// Number that tells the senders behind one connector apart in source labels.
+// For NMEA 2000 that is the address on the bus; its peers start at 1.
+inline uint64_t peer_number(const ConnectorConfig* connectors, size_t count, size_t connector, uint64_t peer) {
+    return connectors && connector < count && connectors[connector].protocol.kind == ConnectorProtocol::Nmea2000 ? peer - 1 : peer;
+}
 
 // Standard MCU/sketch-owned input configuration.
 // Use this when board-specific sketch code owns UART/I2C/pin polling and feeds

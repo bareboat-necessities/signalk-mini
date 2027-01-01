@@ -99,6 +99,17 @@ const char* protocol_to_string(signalk_mini::ConnectorProtocol protocol) {
     return "unknown";
 }
 
+const char* format_to_string(signalk_mini::Nmea2000Format format) {
+    switch (format) {
+    case signalk_mini::Nmea2000Format::None: return "none";
+    case signalk_mini::Nmea2000Format::Can: return "can";
+    case signalk_mini::Nmea2000Format::Actisense: return "actisense";
+    case signalk_mini::Nmea2000Format::YdRaw: return "ydraw";
+    case signalk_mini::Nmea2000Format::N2kAscii: return "n2k_ascii";
+    }
+    return "unknown";
+}
+
 const char* transport_to_string(signalk_mini::ConnectorTransport transport) {
     switch (transport) {
     case signalk_mini::ConnectorTransport::None: return "none";
@@ -109,6 +120,7 @@ const char* transport_to_string(signalk_mini::ConnectorTransport transport) {
     case signalk_mini::ConnectorTransport::I2c: return "i2c";
     case signalk_mini::ConnectorTransport::DigitalPin: return "digital_pin";
     case signalk_mini::ConnectorTransport::AnalogPin: return "analog_pin";
+    case signalk_mini::ConnectorTransport::Can: return "can";
     }
     return "unknown";
 }
@@ -296,6 +308,8 @@ void print_connector_summary(const signalk_mini::ConnectorConfig& connector, siz
               << " label=" << (connector.label && connector.label[0] ? connector.label : "-")
               << " protocol=" << protocol_to_string(connector.protocol.kind)
               << " transport=" << transport_to_string(connector.transport.kind);
+    if (connector.protocol.kind == signalk_mini::ConnectorProtocol::Nmea2000)
+        std::cout << " format=" << format_to_string(connector.protocol.nmea2000.format);
 
     switch (connector.transport.kind) {
     case signalk_mini::ConnectorTransport::Serial:
@@ -317,13 +331,17 @@ void print_connector_summary(const signalk_mini::ConnectorConfig& connector, siz
             std::cout << " remote=" << connector.transport.udp.remote_host << ":" << connector.transport.udp.remote_port;
         }
         break;
+    case signalk_mini::ConnectorTransport::Can:
+        std::cout << " interface=" << (connector.transport.can.interface_name ? connector.transport.can.interface_name : "-");
+        break;
     default:
         break;
     }
 
     std::cout << " rx=" << (connector.access.allow_rx ? "yes" : "no")
               << " tx=" << (connector.access.allow_tx ? "yes" : "no");
-    if (connector.transport.kind == signalk_mini::ConnectorTransport::TcpClient) {
+    if (connector.transport.kind == signalk_mini::ConnectorTransport::TcpClient ||
+        connector.protocol.kind == signalk_mini::ConnectorProtocol::Nmea2000) {
         std::cout << " reconnect=" << (connector.reconnect.enabled ? "yes" : "no")
                   << " reconnect_initial_ms=" << connector.reconnect.initial_delay_ms
                   << " reconnect_max_ms=" << connector.reconnect.maximum_delay_ms;
@@ -467,5 +485,9 @@ int main(int argc, char** argv) {
         return 1;
     }
     print_startup_summary(config_loader.config, discovery);
+    for (size_t i = 0; i < config_loader.config.connector_count; ++i) {
+        if (app.connector_waiting_for_device(i))
+            std::cerr << "connector[" << i << "]: cannot open the device yet, will keep trying\n";
+    }
     return app.run_until(stopping) ? 0 : 1;
 }

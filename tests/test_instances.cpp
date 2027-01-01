@@ -395,6 +395,30 @@ void old_values_expire() {
     f.rest("vessels/self/electrical", T0 + 3000000, SignalKModelWriteResult::NotFound);
 }
 
+// Each part of the attitude has its own age.
+void old_attitude_expires() {
+    Fixture f;
+    f.config.publisher.current_value_timeout_ms = 1000;
+    auto& imu = f.store.model().ins.imu;
+    imu.pitch_deg.set(1, T0);
+    f.store.mark_changed(ModelField::ImuPitchDeg, Can, T0);
+    imu.yaw_deg.set(2, T0 + 900000);
+    f.store.mark_changed(ModelField::ImuYawDeg, Can, T0 + 900000);
+    auto parts = [&](uint64_t now) {
+        Sink sink;
+        f.publisher->publish_current(sink, now);
+        JsonDocument attitude;
+        if (sink.has("navigation.attitude")) REQUIRE(!deserializeJson(attitude, sink.text("navigation.attitude")));
+        return std::string(attitude["pitch"].isNull() ? "" : "pitch") + (attitude["yaw"].isNull() ? "" : "yaw");
+    };
+    REQUIRE(parts(T0 + 1000000) == "pitchyaw");
+    REQUIRE(parts(T0 + 1000001) == "yaw");
+    imu.pitch_deg.set(1, T0 + 1800000);
+    f.store.mark_changed(ModelField::ImuPitchDeg, Can, T0 + 1800000);
+    REQUIRE(parts(T0 + 1900001) == "pitch");
+    REQUIRE(parts(T0 + 2800001).empty());
+}
+
 // A slow client must get every value exactly once.
 void snapshot_resumes() {
     Fixture f;
@@ -518,6 +542,11 @@ void limits() {
     record.ripple_voltage_v.set(1, T0);
     g.mark(record, ReceiverId{Can, 9999}, T0);
     REQUIRE(g.store.dropped_instance_report_count() == 1 && !record.ripple_voltage_v.valid && record.voltage_v.valid);
+    // Replacing the only value of another device needs no further number.
+    record.voltage_v.set(2, T0);
+    g.mark(record, ReceiverId{Can, 9999}, T0);
+    REQUIRE(g.store.dropped_instance_report_count() == 1 && record.voltage_v.valid);
+    REQUIRE((g.store.instance_receiver(record.voltage_v.origin) == ReceiverId{Can, 9999}));
 
     // Receiver 0 is a normal receiver.
     Fixture h;
@@ -571,6 +600,7 @@ int main() {
     rest_tree_is_merged();
     every_value_has_its_own_path();
     old_values_expire();
+    old_attitude_expires();
     snapshot_resumes();
     resume_inside_a_record();
     receive_only_values_are_not_republished();

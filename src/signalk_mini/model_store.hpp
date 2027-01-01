@@ -576,7 +576,11 @@ public:
         if (!record) return;
         using State = ship_data_model::InstanceState;
         bool changed = false, any_valid = false;
-        record.for_each_state([&](State& value) { changed = changed || value.fresh; });
+        record.for_each_state([&](State& value) {
+            if (!value.fresh) return;
+            changed = true;
+            value.origin = 0; // replaced: its receiver may now be free for another
+        });
         const uint8_t origin = changed ? instance_origin(id) : 0;
         changed = origin != 0;
         record.for_each_state([&](State& value) {

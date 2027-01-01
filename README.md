@@ -214,6 +214,43 @@ reconnect: {
 
 The optional `device` filter keeps one connector mapped to one logical GPS source. Leave it unset for a single-device GPSD daemon. GPSD reports are parsed into the typed GNSS model; raw JSON is not retained. Oversized or malformed records are discarded without corrupting the following report.
 
+## NMEA 2000 connectors
+
+NMEA 2000 input is available on Linux and Windows with `protocol = "nmea2000"`. It only listens: it never sends to the bus and does not claim an address. `nmea2000.format` says what the connection carries:
+
+| `format` | Typical device | `transport` |
+|---|---|---|
+| `can` | SocketCAN interface, Linux only | `can` |
+| `actisense` | Actisense NGT-1, W2K-1 in its binary mode | `serial` (115200 baud), `tcp_client`, `udp` |
+| `ydraw` | Yacht Devices YDNU-02, or YDEN-02 and YDWG-02 in RAW mode | `serial` (38400 baud), `tcp_client`, `udp` |
+| `n2k_ascii` | Actisense W2K-1 in N2K ASCII mode | `tcp_client`, `udp`, `serial` (115200 baud) |
+
+```text
+enabled = true;
+label = "n2k";
+protocol = "nmea2000";
+transport = "can";
+
+access: {
+  allow_rx = true;
+  allow_tx = false;
+};
+
+nmea2000: {
+  format = "can";
+};
+
+can: {
+  interface = "can0";
+};
+```
+
+Set up the CAN interface before the server uses it, with `ip link set can0 up type can bitrate 250000` or systemd-networkd. Network gateways are set to one of these formats on their own web page.
+
+Every device on the bus is a source of its own: the label `n2k-35` stands for the device at address 35 of connector `n2k`. When a device gives up its address, or the connection is lost, its values go away.
+
+A serial or CAN device that is missing at start, or unplugged later, is opened again as soon as it returns, with the delays of the `reconnect` block. An NGT-1 is told to pass on all messages, and a YDNU-02 to use RAW mode. Batteries, engines, tanks and similar devices are published by instance, such as `electrical.batteries.0.voltage`.
+
 ## Signal K typed-model projection
 
 Signal K values are projected directly from `DataModel<Real>`. The server does not retain a second JSON tree and does not cache serialized value strings. A `SignalKTypedModelView` reads the current `Stamped<T>` values and compact source/presence metadata, then serializers build bounded deltas or a caller-supplied full-model buffer on demand.
@@ -223,7 +260,7 @@ Replace the example `identity.self` UUID with a stable UUID for the vessel, or u
 Core object-valued paths are emitted in schema form:
 
 - `navigation.position` is one object containing `latitude`, `longitude`, and optional `altitude`.
-- `navigation.attitude` is one object containing available `roll` and `pitch` values in radians.
+- `navigation.attitude` is one object containing available `roll`, `pitch` and `yaw` values in radians.
 - `navigation.datetime` is one ISO-8601 UTC string.
 - AIS targets are published under separate `vessels.urn:mrn:imo:mmsi:<mmsi>` contexts rather than under `vessels.self.navigation.ais.targets`.
 

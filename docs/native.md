@@ -59,6 +59,9 @@ pypilot-data-model, pypilot-nmea0183-connector and pypilot-event-loop.
 Their copied sources entered this tree at b9b3b83 and have local changes.
 SeaTalk, UBX and GPSD entered this tree at cfb9d96, cd70a37 and f35cfe3.
 
+The NMEA 2000 input contains the
+[NMEA2000 library](https://github.com/ttlappalainen/NMEA2000) by Timo Lappalainen
+under the MIT License, see `modules/n2k/src/third_party/nmea2000`.
 ArduinoJson is MIT licensed, libevent uses BSD-style terms and libconfig
 uses LGPL terms. Retain the upstream notices and check the exact versions
 distributed with an application.
@@ -81,7 +84,7 @@ The [client requirements](signalk-client.md) apply only with the client enabled.
 required notices for Mini and each copied module listed above, including
 local modifications, before distributing BBN binaries. Record the applicable
 grants or obtain authorization from the relevant rightsholders. For packaged
-dependencies retain ArduinoJson's MIT notice, the libevent copyright and
+dependencies retain the MIT notices of ArduinoJson and the NMEA2000 library, the libevent copyright and
 BSD-style terms, the libconfig LGPL materials when bundling the daemon,
 and the curl copyright and permission notice when shipping libcurl. Inventory
 the actual TLS, compression and other dependencies of the chosen libcurl

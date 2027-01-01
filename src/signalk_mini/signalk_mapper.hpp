@@ -13,22 +13,28 @@
 namespace signalk_mini {
 
 // A composite value carries one receiver identity. Never attribute a second
-// receiver's pitch or roll (including receive-only data) to that identity.
-template<typename Real>
-bool select_attitude(const ModelStore<Real>& store, ReceiverId receiver, SignalKMappedValue<Real>& value) {
+// receiver's pitch, roll or yaw (including receive-only data) to that identity,
+// nor the age of one component to another.
+template<typename Real, typename Current>
+bool select_attitude(const ModelStore<Real>& store, ReceiverId receiver, SignalKMappedValue<Real>& value, Current current) {
     const auto& imu = store.model().ins.imu;
     auto matches = [&](ModelField field) {
         return !store.has_value(field) || (!store.disconnected(field) && store.receiver_for(field) == receiver);
     };
-    value.include_pitch = imu.pitch_deg.valid && matches(ModelField::ImuPitchDeg);
-    value.include_roll = imu.roll_deg.valid && matches(ModelField::ImuRollDeg);
-    value.include_yaw = imu.yaw_deg.valid && matches(ModelField::ImuYawDeg);
+    value.include_pitch = imu.pitch_deg.valid && current(imu.pitch_deg.last_update_us) && matches(ModelField::ImuPitchDeg);
+    value.include_roll = imu.roll_deg.valid && current(imu.roll_deg.last_update_us) && matches(ModelField::ImuRollDeg);
+    value.include_yaw = imu.yaw_deg.valid && current(imu.yaw_deg.last_update_us) && matches(ModelField::ImuYawDeg);
     value.last_update_us = value.include_pitch ? imu.pitch_deg.last_update_us : 0;
     if (value.include_roll && imu.roll_deg.last_update_us > value.last_update_us)
         value.last_update_us = imu.roll_deg.last_update_us;
     if (value.include_yaw && imu.yaw_deg.last_update_us > value.last_update_us)
         value.last_update_us = imu.yaw_deg.last_update_us;
     return value.include_pitch || value.include_roll || value.include_yaw;
+}
+
+template<typename Real>
+bool select_attitude(const ModelStore<Real>& store, ReceiverId receiver, SignalKMappedValue<Real>& value) {
+    return select_attitude(store, receiver, value, [](uint64_t) { return true; });
 }
 
 inline const char* signalk_gnss_type(ship_data_model::GnssSystem system) {

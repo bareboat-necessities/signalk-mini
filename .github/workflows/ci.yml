@@ -45,6 +45,28 @@ jobs:
           apt-get install -y --no-install-recommends ca-certificates git cmake g++ ninja-build python3 pkg-config libcurl4-openssl-dev
           python3 ci/client.py
 
+  socketcan:
+    name: SocketCAN
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create a virtual CAN interface
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build pkg-config libevent-dev libconfig-dev
+          # Older kernels keep it in a separate package.
+          sudo modprobe vcan || { sudo apt-get install -y "linux-modules-extra-$(uname -r)" && sudo modprobe vcan; }
+          sudo ip link add vcan0 type vcan
+          sudo ip link set vcan0 up
+      - name: Receive NMEA 2000 from it
+        env:
+          SIGNALK_MINI_REQUIRE_VCAN: 1
+        run: |
+          cmake -S . -B can -G Ninja -DCMAKE_BUILD_TYPE=Debug -DSIGNALK_MINI_DAEMON=ON
+          cmake --build can --parallel 3 --target test_n2k_runtime
+          ctest --test-dir can -R '^test_n2k_runtime$' --output-on-failure --no-tests=error
+
   native:
     timeout-minutes: 15
     strategy:

@@ -129,6 +129,10 @@ public:
         return ubx_total([](const ubx::ReceiverDiagnostics& d) { return d.unsupported_frame_count; });
     }
 #if !defined(ARDUINO)
+    uint32_t nmea2000_message_count() const { return nmea2000_total(&n2k::Receiver::Counters::messages); }
+    // Damaged or unknown lines and frames from gateways.
+    uint32_t nmea2000_error_count() const { return nmea2000_total(&n2k::Receiver::Counters::errors); }
+    bool connector_waiting_for_device(size_t index) const { return connectors_.waiting_for_device(index); }
     uint32_t gpsd_record_count() const {
         return gpsd_total([](const gpsd::Diagnostics& d) { return d.record_count; });
     }
@@ -185,6 +189,12 @@ private:
     }
 
 #if !defined(ARDUINO)
+    uint32_t nmea2000_total(uint32_t n2k::Receiver::Counters::*counter) const {
+        uint32_t total = 0;
+        connectors_.for_each_nmea2000_receiver([&](const n2k::Receiver& receiver) { total += receiver.counters().*counter; });
+        return total;
+    }
+
     template<typename Field>
     uint32_t gpsd_total(Field field) const {
         uint32_t total = 0;
@@ -196,12 +206,15 @@ private:
     static bool supported_protocol(ConnectorProtocol protocol) {
         if (protocol == ConnectorProtocol::Nmea0183 || protocol == ConnectorProtocol::SeaTalk1 || protocol == ConnectorProtocol::Ubx) return true;
 #if !defined(ARDUINO)
-        if (protocol == ConnectorProtocol::Gpsd) return true;
+        if (protocol == ConnectorProtocol::Gpsd || protocol == ConnectorProtocol::Nmea2000) return true;
 #endif
         return false;
     }
 
     static bool supported_transport(ConnectorTransport transport) {
+#if defined(__linux__)
+        if (transport == ConnectorTransport::Can) return true;
+#endif
         return transport == ConnectorTransport::Serial ||
                transport == ConnectorTransport::TcpClient ||
                transport == ConnectorTransport::TcpServer ||
@@ -239,9 +252,22 @@ private:
             if (connector.access.allow_rx && connector.transport.udp.listen_port == 0) return false;
             if (connector.access.allow_tx && (!connector.transport.udp.remote_host || !connector.transport.udp.remote_host[0] || connector.transport.udp.remote_port == 0)) return false;
             return connector.transport.udp.listen_port != 0 || (connector.transport.udp.remote_host && connector.transport.udp.remote_host[0] && connector.transport.udp.remote_port != 0);
+        case ConnectorTransport::Can:
+            return connector.transport.can.interface_name && connector.transport.can.interface_name[0];
         default:
             return false;
         }
+    }
+
+    // NMEA 2000 only receives so far. Frames come from a CAN interface, the
+    // other formats from a gateway that this server connects to or listens for.
+    static bool validate_nmea2000(const ConnectorConfig& connector) {
+        const bool nmea2000 = connector.protocol.kind == ConnectorProtocol::Nmea2000;
+        const bool can = connector.transport.kind == ConnectorTransport::Can;
+        if (!nmea2000) return !can;
+        const auto format = connector.protocol.nmea2000.format;
+        return connector.access.allow_rx && !connector.access.allow_tx && connector.transport.kind != ConnectorTransport::TcpServer &&
+               format != Nmea2000Format::None && (format == Nmea2000Format::Can) == can;
     }
 
     bool validate_config() {
@@ -270,7 +296,9 @@ private:
                 return set_startup_error(StartupError::InvalidConnectorProtocolConfig, i);
             }
             if (connector.protocol.kind == ConnectorProtocol::Ubx && connector.protocol.ubx.configure_receiver) return set_startup_error(StartupError::InvalidConnectorProtocolConfig, i);
-            if (connector.transport.kind == ConnectorTransport::TcpClient && connector.reconnect.enabled &&
+            if (!validate_nmea2000(connector)) return set_startup_error(StartupError::InvalidConnectorProtocolConfig, i);
+            const bool reconnects = connector.transport.kind == ConnectorTransport::TcpClient || connector.protocol.kind == ConnectorProtocol::Nmea2000;
+            if (reconnects && connector.reconnect.enabled &&
                 (connector.reconnect.initial_delay_ms == 0 || connector.reconnect.maximum_delay_ms < connector.reconnect.initial_delay_ms)) {
                 return set_startup_error(StartupError::InvalidConnectorReconnectConfig, i);
             }

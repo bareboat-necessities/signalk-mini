@@ -47,6 +47,12 @@ public:
         if (valid()) CloseHandle(handle_);
         handle_ = INVALID_HANDLE_VALUE;
     }
+    // Whether the device was unplugged while open.
+    bool lost() const {
+        DWORD errors{};
+        COMSTAT status{};
+        return valid() && !ClearCommError(handle_, &errors, &status);
+    }
     bool valid() const override { return handle_ != INVALID_HANDLE_VALUE; }
     bool writable() const override { return valid(); }
     bool readable() const override {

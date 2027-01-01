@@ -76,6 +76,9 @@ public:
     uint32_t ubx_oversized_frame_count() const { return server_.ubx_oversized_frame_count(); }
     uint32_t ubx_unsupported_frame_count() const { return server_.ubx_unsupported_frame_count(); }
 #if !defined(ARDUINO)
+    uint32_t nmea2000_message_count() const { return server_.nmea2000_message_count(); }
+    uint32_t nmea2000_error_count() const { return server_.nmea2000_error_count(); }
+    bool connector_waiting_for_device(size_t index) const { return server_.connector_waiting_for_device(index); }
     uint32_t gpsd_record_count() const { return server_.gpsd_record_count(); }
     uint32_t gpsd_malformed_record_count() const { return server_.gpsd_malformed_record_count(); }
     uint32_t gpsd_oversized_record_count() const { return server_.gpsd_oversized_record_count(); }
