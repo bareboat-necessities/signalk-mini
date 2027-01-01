@@ -54,8 +54,9 @@ jobs:
       - name: Create a virtual CAN interface
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build pkg-config libevent-dev libconfig-dev "linux-modules-extra-$(uname -r)"
-          sudo modprobe vcan
+          sudo apt-get install -y --no-install-recommends ninja-build pkg-config libevent-dev libconfig-dev
+          # Older kernels keep it in a separate package.
+          sudo modprobe vcan || { sudo apt-get install -y "linux-modules-extra-$(uname -r)" && sudo modprobe vcan; }
           sudo ip link add vcan0 type vcan
           sudo ip link set vcan0 up
       - name: Receive NMEA 2000 from it
