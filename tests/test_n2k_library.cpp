@@ -11,7 +11,7 @@
 #include <deque>
 #include <vector>
 
-#include <n2k.hpp>
+#include <n2k/library.hpp>
 
 #ifdef F
 #error "The NMEA2000 library's F() macro must stay inside n2k/library.hpp"
@@ -62,7 +62,9 @@ private:
 };
 
 int main() {
-    Node a(22), b(23);
+    // The library never frees what a node allocates: nodes live as long as the program.
+    static Node& a = *new Node(22);
+    static Node& b = *new Node(23);
     a.other = &b;
     b.other = &a;
     const uint32_t start = N2kMillis();
