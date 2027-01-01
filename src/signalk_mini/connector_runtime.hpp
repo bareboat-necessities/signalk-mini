@@ -654,7 +654,11 @@ private:
         ConnectorRuntimeSlot& slot = connector_slot(index);
         if (!slot.connection_flags.allow_rx) return;
         const ship_data_model::SensorSource source = connector_sensor_source(index);
-        uint8_t buf[2048];
+#if defined(ARDUINO)
+        uint8_t buf[ubx::DefaultMaxPayload + 9]; // on a small stack
+#else
+        uint8_t buf[2048]; // a whole Ethernet packet of NMEA 2000 lines
+#endif
         while (slot.udp_listener.readable()) {
             const int n = slot.udp_listener.read(buf, sizeof(buf) - 1);
             if (n <= 0) break;
