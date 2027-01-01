@@ -1,11 +1,15 @@
 # Downloading and verifying Signal K Mini
 
-Open [Actions](https://github.com/bareboat-necessities/signalk-mini/actions)
-and select a successful run at the desired commit. Download the matching
-artifact from its summary while signed in. Unzip the Actions wrapper first.
-Use `sha256sum -c NAME.sha256` or compare `Get-FileHash NAME` with the
-sidecar. Workflow artifacts expire. Check for published builds on the
-[Releases](https://github.com/bareboat-necessities/signalk-mini/releases) page.
+Download your package and `SHA256SUMS` from the **same**
+[release](https://github.com/bareboat-necessities/signalk-mini/releases/latest).
+Run `sha256sum -c SHA256SUMS --ignore-missing` in the download directory
+or compare `Get-FileHash NAME` with the matching line on Windows.
+`REVISION` identifies the tested commit. Package filenames can repeat
+across builds of one version.
+
+For a PR or manual build, open [Actions](https://github.com/bareboat-necessities/signalk-mini/actions)
+and download the artifact from the run summary while signed in.
+Unzip the wrapper and use `sha256sum -c NAME.sha256`. These artifacts expire.
 See [source and licensing](native.md#source-and-licensing) for the MIT
 license and third-party terms.
 
@@ -86,13 +90,26 @@ Require both ESP32 checks, strict Linux, the three native consumers,
 both sanitizers, both Trixie builds, MSVC and Router (x86/64) in branch
 rules. Optional hardware and label-only checks should stay optional.
 
-Dispatch Release for a full dry run. A vVERSION tag calls the same
-workflows once. Assembly checks all ten files, sizes and SHA-256 against
-the current run and records the revision. Publication requires a protected
-tag matching library.properties on main history and the repository
-variable REDISTRIBUTION_APPROVED set to true. Leave it unset until the
-maintainer confirms redistribution terms for bundled dependencies and runtimes.
-Only publication gets write permission. PR runs never publish.
+Every push to `main` runs the six workflows once under **Release**.
+After all checks pass, assembly verifies the ten files against their
+individual SHA-256 checksums. Only the current head of the upstream
+`main` branch can publish. The first build of a new version in
+`library.properties` gets a tag such as `v0.4.0`. Further commits with
+that version get `v0.4.0+build.N`, where N is the Release run number.
+The package version stays unchanged until the next version bump.
+
+Only the publish job gets write access. It checks the draft uploads,
+publishes the tag and release together, then downloads and verifies the
+public assets. Retry the failed job to resume its draft or recheck a public
+release. A newer push can reuse an unfinished draft from this workflow
+if the plain version tag is still available. Published assets are never
+replaced. PRs and manual runs are read-only. Dispatch **Release** for a full build and assembly dry run.
+
+The maintainer confirmed redistribution of the bundled dependencies
+and runtimes for the Signal K Mini binary releases on 2027-01-01.
+Retain third-party notices and review changes to bundled dependencies.
+See [client integration](native.md#client-integration-and-redistribution-review)
+for separate guidance on embedding Mini in another product.
 
 To measure one event, run `python3 ci/timings.py RUN_ID ...` with all
 required workflow run IDs for the revision. The output gives first and
@@ -101,6 +118,7 @@ job duration and summed unrounded runner minutes. Include queueing for
 wall time. Exclude optional reports and cancelled attempts. Compare
 matching workloads and inspect cache steps before attributing a change
 to caching.
+
 ## OpenWrt
 
 The [router workflow](https://github.com/bareboat-necessities/signalk-mini/actions/workflows/openwrt.yml)
