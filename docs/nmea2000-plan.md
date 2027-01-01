@@ -16,7 +16,7 @@ behavior and do not copy their code.
 - **Extend `ship_data_model` first.** `BatteriesData`, `ElectricalData` and
   `FluidsData` are empty, and propulsion holds one engine, so most non-navigation
   PGNs have nowhere to go. This needs no NMEA 2000 code and is useful by itself.
-- Receive first. Transmit to the bus is a later phase and stays opt-in through
+- The first version only receives. Transmit to the bus is a later phase and stays opt-in through
   `access.allow_tx`, which already defaults to `false`.
 
 ## Library
@@ -120,8 +120,8 @@ the parser path. NMEA 2000 "not available" values never overwrite a field.
 ### New instance tables
 
 A bounded `InstanceTable<Record, Capacity>` holds records keyed by instance, and by
-type for tanks. Each record keeps its owner (source and peer) and a mask of fields
-changed since the last publish. A full table rejects new instances and counts them.
+type for tanks. Each value keeps its owner (source and peer) and whether it changed
+since the last publish. A full table rejects new instances and counts them.
 
 | Record | Fields | PGNs | Signal K prefix | Capacity native / ESP32 |
 |---|---|---|---|---|
@@ -137,11 +137,10 @@ changed since the last publish. A full table rejects new instances and counts th
 | `TankData` | type, level, capacity | 127505 | `tanks.<type>.<n>` | 16 / 6 |
 | `ZoneEnvData` | temperature, humidity, pressure, set temperature | 130312–130314, 130316 | `environment.inside.<zone>` and others | 16 / 6 |
 
-At 16 bytes per `Stamped<float>`, the ESP32 tables should take roughly 3 KB. Measure
-this in phase 1 before fixing the capacities.
+Measured in phase 1: the ESP32 tables take 3.8 KB, with one AC bus on ESP32.
 
-The current `propulsion.revolutions` (RPM sentence and SeaTalk) moves into the engine
-table but keeps publishing `propulsion.main`, so existing clients see no change.
+The current `propulsion.revolutions` (RPM sentence and SeaTalk) stays as it is and
+keeps publishing `propulsion.main`, so existing clients see no change.
 NMEA 2000 engines use `propulsion.port`, `starboard` or the instance, as
 `n2k-signalk` does.
 
