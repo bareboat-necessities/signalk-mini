@@ -191,7 +191,161 @@ private:
             SignalKMappedValue<Real> mapped;
             if (view.current_value(field, mapped) && !skip_from_self_projection(field, mapped)) return true;
         }
+        return has_instance_values(view, "");
+    }
+
+    // True when `path` is `prefix` itself or continues after it.
+    static bool path_at_or_under(const char* path, const char* prefix, const char*& remainder) {
+        if (strcmp(path, prefix) == 0) { remainder = ""; return true; }
+        return path_under_prefix(path, prefix, remainder);
+    }
+
+    static bool same_segment(const char* remainder, const char* segment, size_t segment_len) {
+        return next_segment_length(remainder) == segment_len && strncmp(remainder, segment, segment_len) == 0;
+    }
+
+    static bool join_path(char (&dst)[192], const char* prefix, const char* segment) {
+        const int len = prefix[0] ? snprintf(dst, sizeof(dst), "%s.%s", prefix, segment)
+                                  : snprintf(dst, sizeof(dst), "%s", segment);
+        return len > 0 && static_cast<size_t>(len) < sizeof(dst);
+    }
+
+    // True when a numbered device has a current value below `path`.
+    bool has_instance_values(const SignalKTypedModelView<Real>& view, const char* path) const {
+        bool found = false;
+        view.for_each_instance_record([&](const InstanceRef<Real>& record, size_t) {
+            if (found) return;
+            char prefix[InstancePathCapacity];
+            record.prefix(prefix);
+            const char* inner = nullptr;
+            const char* remainder = nullptr;
+            const bool whole = path_under_prefix(prefix, path, remainder);
+            if (!whole && !path_at_or_under(path, prefix, inner)) return;
+            view.for_each_current_leaf(record, [&](const SignalKInstanceLeaf<Real>& leaf) {
+                found = found || whole || path_under_prefix(leaf.suffix, inner, remainder);
+            });
+        });
+        return found;
+    }
+
+    bool static_segment_exists(const SignalKTypedModelView<Real>& view, const char* prefix,
+                               const char* segment, size_t segment_len) const {
+        const size_t count = static_cast<size_t>(ModelField::Count);
+        for (size_t i = 1; i < count; ++i) {
+            const ModelField field = static_cast<ModelField>(i);
+            SignalKMappedValue<Real> mapped;
+            if (!view.current_value(field, mapped) || skip_from_self_projection(field, mapped)) continue;
+            const char* remainder = nullptr;
+            if (path_under_prefix(mapped.path, prefix, remainder) && same_segment(remainder, segment, segment_len)) return true;
+        }
         return false;
+    }
+
+    // True when a record before `position` already produced this child.
+    bool earlier_instance_segment(const SignalKTypedModelView<Real>& view, const char* parent,
+                                  const char* segment, size_t segment_len, size_t position) const {
+        bool found = false;
+        view.for_each_instance_record([&](const InstanceRef<Real>& record, size_t index) {
+            if (found || index >= position) return;
+            char prefix[InstancePathCapacity];
+            record.prefix(prefix);
+            const char* remainder = nullptr;
+            if (!path_under_prefix(prefix, parent, remainder) || !same_segment(remainder, segment, segment_len)) return;
+            view.for_each_current_leaf(record, [&](const SignalKInstanceLeaf<Real>&) { found = true; });
+        });
+        return found;
+    }
+
+    bool write_child_key(SignalKJsonStreamWriter& out, const char* segment, bool& first) const {
+        if (!first && !out.append_char(',')) return false;
+        first = false;
+        return out.append_quoted(segment) && out.append_char(':');
+    }
+
+    // Writes the children of `parent` that come from numbered devices. With
+    // `shared`, fixed model fields can have written some of them already.
+    bool write_instance_branch(SignalKJsonStreamWriter& out, const SignalKTypedModelView<Real>& view,
+                               const char* parent, const char* timestamp, bool& first, bool shared) const {
+        bool ok = true;
+        view.for_each_instance_record([&](const InstanceRef<Real>& record, size_t position) {
+            if (!ok) return;
+            char prefix[InstancePathCapacity];
+            record.prefix(prefix);
+            const char* remainder = nullptr;
+            if (path_under_prefix(prefix, parent, remainder)) {
+                bool any = false;
+                view.for_each_current_leaf(record, [&](const SignalKInstanceLeaf<Real>&) { any = true; });
+                const size_t len = next_segment_length(remainder);
+                if (!any || (shared && static_segment_exists(view, parent, remainder, len)) ||
+                    earlier_instance_segment(view, parent, remainder, len, position)) return;
+                ok = write_instance_child(out, view, parent, remainder, len, timestamp, first);
+                return;
+            }
+            const char* inner = nullptr;
+            if (path_at_or_under(parent, prefix, inner))
+                ok = write_record_branch(out, view, record, inner, timestamp, first);
+        });
+        return ok;
+    }
+
+    bool write_instance_child(SignalKJsonStreamWriter& out, const SignalKTypedModelView<Real>& view, const char* parent,
+                              const char* name, size_t name_len, const char* timestamp, bool& first) const {
+        char segment[InstancePathCapacity];
+        char child[192];
+        if (name_len >= sizeof(segment)) return false;
+        memcpy(segment, name, name_len);
+        segment[name_len] = '\0';
+        bool child_first = true;
+        return join_path(child, parent, segment) && write_child_key(out, segment, first) && out.append_char('{') &&
+               write_instance_branch(out, view, child, timestamp, child_first, false) && out.append_char('}');
+    }
+
+    // Writes the children of `parent` (a path inside the record, or "").
+    // InstanceSchema lists the values of one group next to each other, so a
+    // repeated child always follows its first value.
+    bool write_record_branch(SignalKJsonStreamWriter& out, const SignalKTypedModelView<Real>& view, const InstanceRef<Real>& record,
+                             const char* parent, const char* timestamp, bool& first) const {
+        bool ok = true;
+        char segment[InstancePathCapacity] = "";
+        view.for_each_current_leaf(record, [&](const SignalKInstanceLeaf<Real>& leaf) {
+            const char* remainder = nullptr;
+            if (!ok || !path_under_prefix(leaf.suffix, parent, remainder)) return;
+            const size_t len = next_segment_length(remainder);
+            if (same_segment(remainder, segment, strlen(segment))) return;
+            if (len >= sizeof(segment)) { ok = false; return; }
+            memcpy(segment, remainder, len);
+            segment[len] = '\0';
+            ok = write_child_key(out, segment, first);
+            if (!ok) return;
+            if (remainder[len] == '\0') {
+                ok = write_leaf(out, view, leaf.value, timestamp);
+                return;
+            }
+            char child[192];
+            bool child_first = true;
+            ok = join_path(child, parent, segment) && out.append_char('{') &&
+                 write_record_branch(out, view, record, child, timestamp, child_first) && out.append_char('}');
+        });
+        return ok;
+    }
+
+    // Writes the value at exactly `path`; returns NotFound if there is none.
+    SignalKModelWriteResult write_instance_value(SignalKJsonStreamWriter& out, const SignalKTypedModelView<Real>& view,
+                                                 const char* path, const char* timestamp) const {
+        SignalKModelWriteResult result = SignalKModelWriteResult::NotFound;
+        view.for_each_instance_record([&](const InstanceRef<Real>& record, size_t) {
+            if (result != SignalKModelWriteResult::NotFound) return;
+            char prefix[InstancePathCapacity];
+            record.prefix(prefix);
+            const char* suffix = nullptr;
+            if (!path_under_prefix(path, prefix, suffix)) return;
+            view.for_each_current_leaf(record, [&](const SignalKInstanceLeaf<Real>& leaf) {
+                if (result != SignalKModelWriteResult::NotFound || strcmp(leaf.suffix, suffix) != 0) return;
+                result = write_leaf(out, view, leaf.value, timestamp)
+                    ? SignalKModelWriteResult::Written : SignalKModelWriteResult::WriteFailed;
+            });
+        });
+        return result;
     }
 
     bool has_branch_values(const SignalKTypedModelView<Real>& view, const char* prefix) const {
@@ -203,7 +357,7 @@ private:
             const char* remainder = nullptr;
             if (path_under_prefix(mapped.path, prefix, remainder)) return true;
         }
-        return false;
+        return has_instance_values(view, prefix);
     }
 
     bool find_exact_value(const SignalKTypedModelView<Real>& view,
@@ -285,7 +439,7 @@ private:
             if (len <= 0 || static_cast<size_t>(len) >= sizeof(child_prefix)) return false;
             if (!out.append_char('{') || !write_branch(out, view, child_prefix, timestamp) || !out.append_char('}')) return false;
         }
-        return true;
+        return write_instance_branch(out, view, prefix, timestamp, first, true);
     }
 
     bool write_leaf(SignalKJsonStreamWriter& out,
@@ -361,6 +515,8 @@ private:
             return write_leaf(out, view, mapped, timestamp)
                 ? SignalKModelWriteResult::Written : SignalKModelWriteResult::WriteFailed;
         }
+        const SignalKModelWriteResult instance = write_instance_value(out, view, dotted, timestamp);
+        if (instance != SignalKModelWriteResult::NotFound) return instance;
         if (!has_branch_values(view, dotted)) return SignalKModelWriteResult::NotFound;
         if (!out.append_char('{') || !write_branch(out, view, dotted, timestamp) || !out.append_char('}')) {
             return SignalKModelWriteResult::WriteFailed;

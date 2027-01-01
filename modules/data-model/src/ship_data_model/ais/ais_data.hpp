@@ -74,6 +74,9 @@ struct AisTargetData {
     uint8_t remote_id[fields]{};
     uint16_t remote_mask = 0;
     Stamped<Real> rate_of_turn_deg_min, length_m, beam_m;
+    Stamped<Real> draught_m, altitude_m;
+    Stamped<Real> antenna_from_bow_m, antenna_from_starboard_m;
+    Stamped<int32_t> eta_month, eta_day, eta_hour, eta_minute;
     bool class_known = false, special_known = false;
     Stamped<bool> virtual_aid;
     char safety_text[96]{};

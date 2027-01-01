@@ -7,48 +7,10 @@
 #include <ship_data_model.hpp>
 #include "model_store.hpp"
 #include "signalk_paths.hpp"
+#include "signalk_value.hpp"
 #include "units.hpp"
 
 namespace signalk_mini {
-
-enum class SignalKObjectKind : uint8_t {
-    None,
-    Position,
-    Attitude,
-    DateTime,
-    Current,
-    AisTargets,
-    AisOwnVessel,
-    AisSafety,
-    AisDataLinkStatus,
-    Dsc,
-    InmarsatSafetyNet,
-    Navtex,
-    Alerts,
-    Mob,
-    LegacyComm,
-};
-
-enum class SignalKMappedValueKind : uint8_t { Number, Bool, Text, Object };
-
-template<typename Real>
-struct SignalKMappedValue {
-    const char* path = nullptr;
-    SignalKMappedValueKind kind = SignalKMappedValueKind::Number;
-    SignalKObjectKind object_kind = SignalKObjectKind::None;
-    bool include_ais_navigation = true;
-    bool include_pitch = true, include_roll = true;
-    Real number{};
-    // Set for latitude/longitude values; `coordinate` keeps full double precision
-    // and takes precedence over `number` when serializing.
-    bool has_coordinate = false;
-    ship_data_model::Coordinate coordinate{};
-    bool boolean = false;
-    const char* text = nullptr;
-    SourceId source_id = 0;
-    uint64_t peer = 0;
-    uint64_t last_update_us = 0;
-};
 
 // A composite value carries one receiver identity. Never attribute a second
 // receiver's pitch or roll (including receive-only data) to that identity.
@@ -60,10 +22,52 @@ bool select_attitude(const ModelStore<Real>& store, ReceiverId receiver, SignalK
     };
     value.include_pitch = imu.pitch_deg.valid && matches(ModelField::ImuPitchDeg);
     value.include_roll = imu.roll_deg.valid && matches(ModelField::ImuRollDeg);
+    value.include_yaw = imu.yaw_deg.valid && matches(ModelField::ImuYawDeg);
     value.last_update_us = value.include_pitch ? imu.pitch_deg.last_update_us : 0;
     if (value.include_roll && imu.roll_deg.last_update_us > value.last_update_us)
         value.last_update_us = imu.roll_deg.last_update_us;
-    return value.include_pitch || value.include_roll;
+    if (value.include_yaw && imu.yaw_deg.last_update_us > value.last_update_us)
+        value.last_update_us = imu.yaw_deg.last_update_us;
+    return value.include_pitch || value.include_roll || value.include_yaw;
+}
+
+inline const char* signalk_gnss_type(ship_data_model::GnssSystem system) {
+    using E = ship_data_model::GnssSystem;
+    switch (system) {
+    case E::gps: return "GPS";
+    case E::glonass: return "GLONASS";
+    case E::gps_glonass: return "Combined GPS/GLONASS";
+    case E::gps_sbas: return "GPS+SBAS/WAAS";
+    case E::gps_sbas_glonass: return "GPS+SBAS/WAAS+GLONASS";
+    case E::chayka: return "Chayka";
+    case E::integrated: return "Integrated navigation system";
+    case E::surveyed: return "Surveyed";
+    case E::galileo: return "Galileo";
+    }
+    return nullptr;
+}
+
+inline const char* signalk_gnss_integrity(ship_data_model::GnssIntegrity integrity) {
+    using E = ship_data_model::GnssIntegrity;
+    switch (integrity) {
+    case E::unchecked: return "no Integrity checking";
+    case E::safe: return "Safe";
+    case E::caution: return "Caution";
+    case E::unsafe: return "Unsafe";
+    }
+    return nullptr;
+}
+
+inline const char* signalk_water_speed_reference(ship_data_model::WaterSpeedReference reference) {
+    using E = ship_data_model::WaterSpeedReference;
+    switch (reference) {
+    case E::paddle_wheel: return "Paddle wheel";
+    case E::pitot_tube: return "Pitot tube";
+    case E::doppler: return "Doppler";
+    case E::correlation: return "Correlation (ultra sound)";
+    case E::electromagnetic: return "Electro Magnetic";
+    }
+    return nullptr;
 }
 
 inline const char* signalk_gnss_method_quality(int32_t quality) {
@@ -116,6 +120,9 @@ public:
         case ModelField::GnssFixAltitudeHaeM: return map_object_if(model.gnss.fix.fix_lat_deg.valid && model.gnss.fix.fix_lon_deg.valid && model.gnss.fix.fix_lat_deg.last_update_us == model.gnss.fix.fix_lon_deg.last_update_us, model.gnss.fix.fix_lat_deg.last_update_us, signalk_path::NavigationPosition, SignalKObjectKind::Position, out);
         case ModelField::GnssSpeedKn: return map_number(model.gnss.fix.speed_kn, signalk_path::NavigationSpeedOverGround, out, UnitTransform::KnotsToMps);
         case ModelField::GnssTrackDeg: return map_number(model.gnss.fix.track_deg, signalk_path::NavigationCourseOverGroundTrue, out, UnitTransform::DegToRad);
+        case ModelField::GnssTrackMagneticDeg: return map_number(model.gnss.fix.track_magnetic_deg, signalk_path::NavigationCourseOverGroundMagnetic, out, UnitTransform::DegToRad);
+        case ModelField::GnssSystemType: return map_stamped_text(model.gnss.fix.gnss_system, signalk_gnss_type(model.gnss.fix.gnss_system.value), signalk_path::NavigationGnssType, out);
+        case ModelField::GnssIntegrityState: return map_stamped_text(model.gnss.fix.integrity, signalk_gnss_integrity(model.gnss.fix.integrity.value), signalk_path::NavigationGnssIntegrity, out);
         case ModelField::GnssVerticalSpeedMs: return map_number(model.gnss.fix.vertical_speed_m_s, signalk_path::NavigationVerticalSpeed, out);
         case ModelField::GnssTimestampS:
         case ModelField::GnssDateDay:
@@ -151,7 +158,14 @@ public:
         case ModelField::ImuMagneticVariationDeg: return map_number(model.ins.imu.magnetic_variation_deg, signalk_path::NavigationMagneticVariation, out, UnitTransform::DegToRad);
         case ModelField::ImuMagneticDeviationDeg: return map_number(model.ins.imu.magnetic_deviation_deg, signalk_path::NavigationMagneticDeviation, out, UnitTransform::DegToRad);
         case ModelField::ImuPitchDeg:
-        case ModelField::ImuRollDeg: return map_object_if(model.ins.imu.pitch_deg.valid || model.ins.imu.roll_deg.valid, latest_timestamp(model.ins.imu.pitch_deg.last_update_us, model.ins.imu.roll_deg.last_update_us), signalk_path::NavigationAttitude, SignalKObjectKind::Attitude, out);
+        case ModelField::ImuRollDeg:
+        case ModelField::ImuYawDeg: {
+            const auto& imu = model.ins.imu;
+            const uint64_t pitch_roll = latest_timestamp(imu.pitch_deg.last_update_us, imu.roll_deg.last_update_us);
+            return map_object_if(imu.pitch_deg.valid || imu.roll_deg.valid || imu.yaw_deg.valid,
+                                 latest_timestamp(pitch_roll, imu.yaw_deg.last_update_us),
+                                 signalk_path::NavigationAttitude, SignalKObjectKind::Attitude, out);
+        }
         case ModelField::WindApparentDirectionDeg: return map_number(model.wind.apparent.direction_deg, signalk_path::EnvironmentWindAngleApparent, out, UnitTransform::DegToRad);
         case ModelField::WindApparentSpeedKn: return map_number(model.wind.apparent.speed_kn, signalk_path::EnvironmentWindSpeedApparent, out, UnitTransform::KnotsToMps);
         case ModelField::ImuRateOfTurnDegS: return map_number(model.ins.imu.heading_rate_lowpass_deg_s, signalk_path::NavigationRateOfTurn, out, UnitTransform::DegToRad);
@@ -170,6 +184,9 @@ public:
         case ModelField::EnvRelativeHumidityPercent: return map_number(model.env.relative_humidity_percent, signalk_path::EnvironmentOutsideRelativeHumidity, out, UnitTransform::PercentToRatio);
         case ModelField::EnvAbsoluteHumidityPercent: return map_number(model.env.absolute_humidity_percent, signalk_path::EnvironmentOutsideAbsoluteHumidity, out, UnitTransform::PercentToRatio);
         case ModelField::EnvDewPointC: return map_number(model.env.dew_point_c, signalk_path::EnvironmentOutsideDewPointTemperature, out, UnitTransform::CelsiusToKelvin);
+        case ModelField::EnvApparentWindChillC: return map_number(model.env.apparent_wind_chill_c, signalk_path::EnvironmentOutsideApparentWindChill, out, UnitTransform::CelsiusToKelvin);
+        case ModelField::EnvTheoreticalWindChillC: return map_number(model.env.theoretical_wind_chill_c, signalk_path::EnvironmentOutsideTheoreticalWindChill, out, UnitTransform::CelsiusToKelvin);
+        case ModelField::EnvHeatIndexC: return map_number(model.env.heat_index_c, signalk_path::EnvironmentOutsideHeatIndex, out, UnitTransform::CelsiusToKelvin);
         case ModelField::SeaSpeedKn: return map_number(model.sea.speed_kn, signalk_path::NavigationSpeedThroughWater, out, UnitTransform::KnotsToMps);
         case ModelField::SeaLongitudinalWaterSpeedKn: return map_number(model.sea.longitudinal_water_speed_kn, signalk_path::NavigationSpeedThroughWaterLongitudinal, out, UnitTransform::KnotsToMps);
         case ModelField::SeaTransverseWaterSpeedKn: return map_number(model.sea.transverse_water_speed_kn, signalk_path::NavigationSpeedThroughWaterTransverse, out, UnitTransform::KnotsToMps);
@@ -184,6 +201,8 @@ public:
         case ModelField::SeaTemperatureC: return map_number(model.sea.temperature_c, signalk_path::EnvironmentWaterTemperature, out, UnitTransform::CelsiusToKelvin);
         case ModelField::SeaDepthM: return map_number(model.sea.depth_m, signalk_path::EnvironmentDepthBelowTransducer, out);
         case ModelField::SeaDepthBelowKeelM: return map_number(model.sea.depth_below_keel_m, signalk_path::EnvironmentDepthBelowKeel, out);
+        case ModelField::SeaTransducerToKeelM: return map_number(model.sea.transducer_to_keel_m, signalk_path::EnvironmentDepthTransducerToKeel, out);
+        case ModelField::SeaWaterSpeedReference: return map_stamped_text(model.sea.water_speed_reference, signalk_water_speed_reference(model.sea.water_speed_reference.value), signalk_path::NavigationSpeedThroughWaterReferenceType, out);
         case ModelField::SeaDepthBelowSurfaceM: return map_number(model.sea.depth_below_surface_m, signalk_path::EnvironmentDepthBelowSurface, out);
         case ModelField::SeaDepthOffsetM: return map_number(model.sea.depth_offset_m, signalk_path::EnvironmentDepthSurfaceToTransducer, out);
         case ModelField::SteeringRudderAngleDeg: return map_number(model.steering.rudder.angle_deg, signalk_path::SteeringRudderAngle, out, UnitTransform::DegToRad);

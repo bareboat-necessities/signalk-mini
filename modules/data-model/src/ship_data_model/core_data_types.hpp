@@ -22,6 +22,7 @@ enum class SensorSource : uint8_t {
     gps_wind = 6,
     none = 7,
     ubx = 8,
+    nmea2000 = 9,
 };
 
 inline int source_priority(SensorSource source) {
@@ -30,6 +31,7 @@ inline int source_priority(SensorSource source) {
     case SensorSource::ubx:        return 1;
     case SensorSource::servo:      return 1;
     case SensorSource::serial:     return 2;
+    case SensorSource::nmea2000:   return 2;
     case SensorSource::tcp:        return 3;
     case SensorSource::signalk:    return 4;
     case SensorSource::water_wind: return 5;

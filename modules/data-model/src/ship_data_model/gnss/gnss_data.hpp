@@ -74,6 +74,12 @@ struct GnssSkyViewData {
     }
 };
 
+// Values match the NMEA 2000 codes.
+enum class GnssSystem : uint8_t {
+    gps, glonass, gps_glonass, gps_sbas, gps_sbas_glonass, chayka, integrated, surveyed, galileo
+};
+enum class GnssIntegrity : uint8_t { unchecked, safe, caution, unsafe };
+
 template<typename Real = float>
 struct GnssData {
     Setting<SensorSource> source;
@@ -123,6 +129,7 @@ struct GnssData {
     Stamped<int32_t> local_zone_hours;
     Stamped<int32_t> local_zone_minutes;
     Stamped<Real> track_deg;
+    Stamped<Real> track_magnetic_deg;
     Stamped<Real> speed_kn;
     Stamped<Real> vertical_speed_m_s;
 
@@ -138,6 +145,8 @@ struct GnssData {
     char mode_indicator = 0;
     Stamped<int32_t> system_id;
     Stamped<int32_t> signal_id;
+    Stamped<GnssSystem> gnss_system;
+    Stamped<GnssIntegrity> integrity;
     Stamped<int32_t> satellites_used;
     Stamped<Real> hdop;
     Stamped<Real> geoidal_separation_m;

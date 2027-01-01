@@ -29,6 +29,9 @@ struct WindData {
     WindSensorData<Real> surface;
 };
 
+// Values match the NMEA 2000 codes.
+enum class WaterSpeedReference : uint8_t { paddle_wheel, pitot_tube, doppler, correlation, electromagnetic };
+
 template<typename Real = float>
 struct SeaData {
     Setting<SensorSource> source;
@@ -38,6 +41,7 @@ struct SeaData {
     Stamped<Real> longitudinal_water_speed_kn;
     Stamped<Real> transverse_water_speed_kn;
     char water_speed_status = 0;
+    Stamped<WaterSpeedReference> water_speed_reference;
     Stamped<Real> longitudinal_ground_speed_kn;
     Stamped<Real> transverse_ground_speed_kn;
     char ground_speed_status = 0;
@@ -51,6 +55,7 @@ struct SeaData {
     Stamped<Real> depth_below_keel_m;
     Stamped<Real> depth_below_surface_m;
     Stamped<Real> depth_offset_m;
+    Stamped<Real> transducer_to_keel_m;
     Stamped<Real> temperature_c;
     uint64_t last_update_us = 0;
 };

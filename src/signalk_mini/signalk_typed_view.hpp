@@ -11,6 +11,7 @@
 #include "config.hpp"
 #include "model_store.hpp"
 #include "signalk_identity.hpp"
+#include "signalk_instances.hpp"
 #include "signalk_mapper.hpp"
 
 namespace signalk_mini {
@@ -61,6 +62,29 @@ public:
             if (!is_selected_path_candidate(i, mapped)) continue;
             callback(field, mapped);
         }
+    }
+
+    // Calls f(record, position) for every numbered device in the model.
+    template<typename Callback>
+    void for_each_instance_record(Callback callback) const { for_each_instance(store_.model(), callback); }
+
+    // Calls f(leaf) for the current local values of one record, with the
+    // receiver filled in.
+    template<typename Callback>
+    void for_each_current_leaf(const InstanceRef<Real>& record, Callback callback) const {
+        record.for_each_leaf([&](const SignalKInstanceLeaf<Real>& leaf) {
+            if (!leaf_is_current(leaf)) return;
+            SignalKInstanceLeaf<Real> out = leaf;
+            const ReceiverId receiver = store_.instance_receiver(leaf.origin);
+            out.value.source_id = receiver.source;
+            out.value.peer = receiver.peer;
+            callback(static_cast<const SignalKInstanceLeaf<Real>&>(out));
+        });
+    }
+
+    bool leaf_is_current(const SignalKInstanceLeaf<Real>& leaf) const {
+        return leaf.present && leaf.origin && !store_.remote(store_.instance_receiver(leaf.origin).source) &&
+               timestamp_is_current(leaf.value.last_update_us);
     }
 
     const char* context() const {
