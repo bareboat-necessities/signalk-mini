@@ -307,7 +307,7 @@ public:
                 discovery.append_raw("}},\"server\":{\"id\":") &&
                 discovery.append_quoted(config_.identity.server_name ? config_.identity.server_name : "signalk-mini") &&
                 discovery.append_raw(",\"version\":") &&
-                discovery.append_quoted(config_.identity.server_version ? config_.identity.server_version : "0.1.0") &&
+                discovery.append_quoted(config_.identity.server_version ? config_.identity.server_version : "0.4.0") &&
                 discovery.append_raw("}}");
             if (!body_ok || !discovery.ok()) {
                 return send_http_response(connection, "500 Internal Server Error", "application/json", "{\"message\":\"Discovery serialization failed\"}");

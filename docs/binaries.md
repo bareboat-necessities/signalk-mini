@@ -23,7 +23,7 @@ and a tar.gz with the same stripped binary. Match `dpkg --print-architecture`
 for arm64. The native arm64 CI runner does not test Pi hardware.
 
 ```sh
-sudo apt install ./signalk-mini_0.1.0-1_arm64.deb
+sudo apt install ./signalk-mini_0.4.0-1_arm64.deb
 sudoedit /etc/signalk-mini/signalk-mini.conf
 sudo systemctl enable --now signalk-mini
 journalctl -u signalk-mini
