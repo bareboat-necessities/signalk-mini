@@ -34,6 +34,8 @@ struct ShipImuData {
     Stamped<Real> pitch_deg;
     Stamped<Real> roll_deg;
     Stamped<Real> heel_deg;
+    Stamped<Real> yaw_deg;
+    Stamped<Real> heave_m;
 
     Stamped<Real> pitch_rate_deg_s;
     Stamped<Real> roll_rate_deg_s;

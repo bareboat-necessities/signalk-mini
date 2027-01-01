@@ -100,8 +100,9 @@ private:
     bool open_ = false;
 };
 
-// Position of a resumable snapshot: a model field (or AIS slot), and how many
-// values of it were already delivered when one field spans several deltas.
+// Position of a resumable snapshot: a model field, an instance record or an AIS
+// slot, and how many values of it were already delivered when it spans several
+// deltas.
 struct SignalKSnapshotCursor {
     uint16_t position = 0;
     uint16_t value = 0;
@@ -111,8 +112,13 @@ struct SignalKSnapshotCursor {
 template<typename Real, size_t MaxJsonBufferSize = DefaultSignalKJsonBufferSize, size_t MaxBatchValues = DefaultSignalKBatchValues>
 class SignalKPublisher {
 public:
-    // Resumable snapshot cursor: model fields first, then one slot per AIS target.
-    static constexpr uint16_t SnapshotAisCursorBase = static_cast<uint16_t>(ModelField::Count);
+    // Resumable snapshot cursor: model fields first, then one slot per instance
+    // record, then one per AIS target.
+    static constexpr uint16_t SnapshotInstanceCursorBase = static_cast<uint16_t>(ModelField::Count);
+    static constexpr uint16_t SnapshotAisCursorBase =
+        static_cast<uint16_t>(SnapshotInstanceCursorBase + InstanceSlotCount);
+    static_assert(static_cast<size_t>(SnapshotAisCursorBase) + ship_data_model::AIS_TARGET_TABLE_CAPACITY < UINT16_MAX,
+                  "Snapshot cursor exceeds its index range");
     static constexpr uint16_t SnapshotCursorEnd =
         static_cast<uint16_t>(SnapshotAisCursorBase + ship_data_model::AIS_TARGET_TABLE_CAPACITY);
 
@@ -147,6 +153,12 @@ public:
             const ReceiverId receiver{change.source_id, peer};
             char label[96];
             ++processed;
+
+            if (is_instance_field(change.field)) {
+                publish_instance_change(sink, frame, frame_source_id, timestamp, change.field, slot, receiver);
+                last_path = nullptr;
+                continue;
+            }
 
             const char* source_label = receiver_label(receiver, label);
             SignalKMappedValue<Real> mapped;
@@ -227,7 +239,7 @@ public:
         SignalKDeltaFrame frame(json_, json_capacity);
         ReceiverId frame_source_id;
 
-        for (uint16_t position = resume.position; position < SnapshotAisCursorBase; ++position) {
+        for (uint16_t position = resume.position; position < SnapshotInstanceCursorBase; ++position) {
             SignalKMappedValue<Real> mapped;
             if (!view.selected_current_value(static_cast<ModelField>(position), mapped)) continue;
             const ReceiverId receiver{mapped.source_id, mapped.peer};
@@ -245,7 +257,15 @@ public:
             tracking.enter(position);
             if (!add_value(sink, frame, mapped)) return tracking.refused();
         }
-        if (!flush(sink, frame)) return tracking.refused();
+        bool accepted = true;
+        for_each_instance(store_.model(), [&](const auto& record, size_t index) {
+            const uint16_t position = static_cast<uint16_t>(SnapshotInstanceCursorBase + index);
+            if (!accepted || position < resume.position) return;
+            tracking.enter(position);
+            accepted = publish_instance_record(sink, frame, frame_source_id, timestamp, record,
+                [&](const SignalKInstanceLeaf<Real>& leaf) { return view.leaf_is_current(leaf); });
+        });
+        if (!accepted || !flush(sink, frame)) return tracking.refused();
 
         const auto& ais_table = store_.model().ais.targets;
         const bool send_ais = include_other_contexts && ais_table.target_count.valid &&
@@ -404,6 +424,69 @@ private:
         }
         if (first_in_frame) t->frame_start = SignalKSnapshotCursor{t->position, t->value};
         ++t->value;
+    }
+
+    // A value that is not sent still counts, so that cursor.value identifies
+    // the same instance value when a snapshot resumes after values came or went.
+    void note_absent() {
+        SnapshotTracking* t = tracking_;
+        if (!t) return;
+        if (t->skip > 0) --t->skip;
+        ++t->value;
+    }
+
+    // Sends the values of an instance record that were marked by `receiver` and
+    // not published yet.
+    template<typename DeltaSink>
+    void publish_instance_change(DeltaSink& sink, SignalKDeltaFrame& frame, ReceiverId& frame_source,
+                                 const char* timestamp, ModelField field, size_t slot, ReceiverId receiver) {
+        with_instance(store_.model(), field, slot, [&](auto& record) {
+            const auto& current = record;
+            publish_instance_record(sink, frame, frame_source, timestamp, current,
+                [&](const SignalKInstanceLeaf<Real>& leaf) {
+                    return leaf.present && leaf.pending && store_.instance_receiver(leaf.origin) == receiver;
+                });
+            for_each_instance_value(record, [&](auto& value) {
+                if (value.pending && store_.instance_receiver(value.origin) == receiver) value.pending = false;
+            });
+        });
+    }
+
+    // Adds the selected values of one record to the current delta, one source
+    // per delta. Returns false only if the sink refused a delta.
+    template<typename DeltaSink, typename Record, typename Select>
+    bool publish_instance_record(DeltaSink& sink, SignalKDeltaFrame& frame, ReceiverId& frame_source,
+                                 const char* timestamp, const Record& record, Select&& select) {
+        char prefix[InstancePathCapacity];
+        InstanceSchema<Record>::prefix(record, prefix, sizeof(prefix));
+        bool accepted = true;
+        for_each_instance_leaf<Real>(record, [&](const SignalKInstanceLeaf<Real>& leaf) {
+            if (!accepted) return;
+            if (!select(leaf)) { note_absent(); return; }
+            const ReceiverId receiver = store_.instance_receiver(leaf.origin);
+            if (frame.open() && (receiver != frame_source || frame.count() >= MaxBatchValues) && !flush(sink, frame)) {
+                accepted = false;
+                return;
+            }
+            char path[InstancePathCapacity];
+            char label[96];
+            if (!instance_path(path, prefix, leaf.suffix) ||
+                (!frame.open() && !frame.begin(context(), timestamp, receiver_label(receiver, label)))) {
+                ++dropped_publish_count_;
+                note_absent();
+                return;
+            }
+            frame_source = receiver;
+            SignalKDeltaFrame::AddResult result = SignalKDeltaFrame::AddResult::Added;
+            accepted = add_or_split_result(sink, frame, path, [&](SignalKJsonStreamWriter& out) {
+                return signalk_json_write_mapped_scalar(out, leaf.value);
+            }, result);
+            if (accepted && result == SignalKDeltaFrame::AddResult::TooLarge) {
+                ++dropped_publish_count_;
+                note_absent();
+            }
+        });
+        return accepted;
     }
 
     // Adds one mapped value. If it cannot fit even an empty delta, an object is

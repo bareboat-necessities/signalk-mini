@@ -411,9 +411,10 @@ private:
         }
         if (kind == SignalKObjectKind::Attitude) {
             const auto& imu = model.ins.imu;
-            if (!imu.roll_deg.valid && !imu.pitch_deg.valid) return false;
+            if (!imu.roll_deg.valid && !imu.pitch_deg.valid && !imu.yaw_deg.valid) return false;
             if (value.include_roll) set_rad(object, "roll", imu.roll_deg);
             if (value.include_pitch) set_rad(object, "pitch", imu.pitch_deg);
+            if (value.include_yaw) set_rad(object, "yaw", imu.yaw_deg);
             return true;
         }
         if (kind == SignalKObjectKind::Current) {

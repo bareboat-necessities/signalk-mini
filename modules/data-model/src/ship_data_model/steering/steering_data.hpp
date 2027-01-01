@@ -38,6 +38,7 @@ inline bool servo_faulted(uint32_t flags) {
 template<typename Real = float>
 struct RudderData {
     Setting<SensorSource> source;
+    Setting<uint8_t> instance;
     Stamped<Real> angle_deg;
     Setting<RudderCalibrationState> calibration_state;
     RangeSetting<Real> range_deg;
@@ -60,6 +61,13 @@ struct ServoData {
     RangeSetting<Real> max_current_a;
     RangeSetting<Real> max_controller_temp_c;
     RangeSetting<Real> max_motor_temp_c;
+};
+
+template<typename Real = float>
+struct TrimTabData {
+    Setting<SensorSource> source;
+    Stamped<Real> port_ratio;
+    Stamped<Real> starboard_ratio;
 };
 
 enum class ServoControllerState : uint8_t {

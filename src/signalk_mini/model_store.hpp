@@ -12,6 +12,7 @@
 #include "units.hpp"
 #include "fix_history.hpp"
 #include "navigation.hpp"
+#include "instance_schema.hpp"
 
 namespace signalk_mini {
 
@@ -279,6 +280,7 @@ public:
             disconnected_[i / 8] |= 1u << (i % 8);
             restore_instrument(field);
         }
+        release_instances(id);
         if (navigation_) navigation_->release(id, now);
     }
     bool disconnected(ModelField field) const {
@@ -325,6 +327,14 @@ public:
             for (size_t i = 1; i < FieldCount; ++i) if (current(i) && latest_peer_[i] == peer) return;
             callback(peer);
         });
+        for (const InstanceOrigin& entry : instance_origins_) {
+            const ReceiverId origin = entry.id;
+            if (!entry.used || origin.source != source || !origin.peer) continue;
+            bool listed = false;
+            for (size_t i = 1; i < FieldCount && !listed; ++i) listed = current(i) && latest_peer_[i] == origin.peer;
+            source_values_.for_each_peer(source, [&](uint64_t peer) { listed = listed || peer == origin.peer; });
+            if (!listed) callback(origin.peer);
+        }
     }
 
     void set_mark_observer(IModelMarkObserver* observer) { mark_observer_ = observer; }
@@ -549,7 +559,96 @@ public:
         changes_.push(change, slot, id.peer);
     }
 
+    // Reports the values of one instance record that were set since the last
+    // call. A decoder calls touch() on the table, sets values, then this:
+    //   auto& banks = store.model().batteries.banks;
+    //   if (auto* battery = banks.touch(instance)) {
+    //       battery->voltage_v.set(volts, now);
+    //       store.mark_instance(ModelField::ElectricalBatteries, banks.slot(*battery), id, now);
+    //   }
+    // Values of a receive-only source stay in the model and are not published.
+    void mark_instance(ModelField field, size_t slot, ReceiverId id, uint64_t now_us) {
+        bool changed = false;
+        with_instance(model_, field, slot, [&](auto& record) {
+            bool any_valid = false, any_fresh = false;
+            for_each_instance_value(record, [&](auto& value) { any_fresh = any_fresh || value.fresh; });
+            const uint8_t origin = any_fresh ? instance_origin(id) : 0;
+            for_each_instance_value(record, [&](auto& value) {
+                if (value.fresh) {
+                    if (origin) {
+                        value.fresh = false;
+                        value.pending = !remote(id.source);
+                        value.origin = origin;
+                        changed = true;
+                    } else {
+                        value.clear();
+                    }
+                }
+                any_valid = any_valid || value.valid;
+            });
+            if (!any_valid) record = {};
+        });
+        if (!changed) return;
+        ++marked_change_count_;
+        if (remote(id.source)) return;
+        changes_.push(ModelChange{field, id.source, model_change_timestamp_ms(now_us), ++sequence_},
+                      static_cast<uint16_t>(slot), id.peer);
+    }
+
+    // Receiver of an instance value; `origin` is InstanceValue::origin.
+    ReceiverId instance_receiver(uint8_t origin) const {
+        return origin && origin <= InstanceOriginCapacity ? instance_origins_[origin - 1].id : ReceiverId{};
+    }
+    // Values lost because too many devices reported instances at the same time.
+    uint64_t dropped_instance_report_count() const { return dropped_instance_reports_; }
+
 private:
+    struct InstanceOrigin {
+        ReceiverId id;
+        bool used = false;
+    };
+    static_assert(InstanceOriginCapacity < 255, "InstanceValue::origin is 8 bits wide");
+
+    // Number (from 1) of a receiver. Reuses the number of a receiver that no
+    // longer owns any value; returns 0 when every number is in use.
+    uint8_t instance_origin(ReceiverId id) {
+        size_t unused = InstanceOriginCapacity;
+        for (size_t i = 0; i < InstanceOriginCapacity; ++i) {
+            const InstanceOrigin& entry = instance_origins_[i];
+            if (entry.used && entry.id == id) return static_cast<uint8_t>(i + 1);
+            if (unused == InstanceOriginCapacity && !entry.used) unused = i;
+        }
+        for (size_t i = 0; i < InstanceOriginCapacity && unused == InstanceOriginCapacity; ++i) {
+            bool used = false;
+            for_each_instance(model_, [&](auto& record, size_t) {
+                for_each_instance_value(record, [&](auto& value) { used = used || value.origin == i + 1; });
+            });
+            if (!used) unused = i;
+        }
+        if (unused == InstanceOriginCapacity) {
+            ++dropped_instance_reports_;
+            return 0;
+        }
+        instance_origins_[unused] = {id, true};
+        return static_cast<uint8_t>(unused + 1);
+    }
+
+    void release_instances(ReceiverId id) {
+        for (size_t i = 0; i < InstanceOriginCapacity; ++i) {
+            if (!instance_origins_[i].used || instance_origins_[i].id != id) continue;
+            for_each_instance(model_, [&](auto& record, size_t) {
+                bool any_valid = false;
+                for_each_instance_value(record, [&](auto& value) {
+                    if (value.origin == i + 1) value.clear();
+                    any_valid = any_valid || value.valid;
+                });
+                if (!any_valid) record = {};
+            });
+            instance_origins_[i] = {};
+            return;
+        }
+    }
+
     void unavailable(ModelField field, ReceiverId id, uint64_t now) {
         source_values_.remove(id, instrument_path(field));
         if (receiver_for(field) == id) restore_instrument(field);
@@ -573,6 +672,8 @@ private:
     uint8_t present_bits_[PresenceBytes]{};
     uint8_t disconnected_[PresenceBytes]{};
     SourceValues source_values_{};
+    InstanceOrigin instance_origins_[InstanceOriginCapacity]{};
+    uint64_t dropped_instance_reports_ = 0;
     IModelMarkObserver* mark_observer_ = nullptr;
 };
 

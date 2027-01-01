@@ -182,6 +182,28 @@ enum class ModelField : uint16_t {
 
     WindTrueAngleDeg,
     ImuRateOfTurnDegS,
+
+    GnssTrackMagneticDeg,
+    GnssSystemType,
+    GnssIntegrityState,
+    ImuYawDeg,
+    SeaWaterSpeedReference,
+    SeaTransducerToKeelM,
+    EnvApparentWindChillC,
+    EnvTheoreticalWindChillC,
+    EnvHeatIndexC,
+
+    // Tables of numbered devices. Report them with ModelStore::mark_instance();
+    // instance_schema.hpp relies on this block staying together.
+    PropulsionEngines,
+    ElectricalBatteries,
+    ElectricalChargers,
+    ElectricalInverters,
+    ElectricalAcBuses,
+    ElectricalDcSources,
+    ElectricalSwitchBanks,
+    Tanks,
+    EnvironmentZones,
     Count,
 };
 
