@@ -1,4 +1,4 @@
-SignalK Mini server 0.1.0
+SignalK Mini server 0.4.0
 
 Edit signalk-mini.conf before use. Choose a stable vessel identity and
 restrict the listeners to a trusted network. The example listens on all

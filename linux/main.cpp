@@ -150,7 +150,7 @@ const char* default_config_text() {
     return
         "identity = {\n"
         "  server_name = \"signalk-mini\";\n"
-        "  server_version = \"0.1.0\";\n"
+        "  server_version = \"0.4.0\";\n"
         "  signalk_version = \"1.8.2\";\n"
         "  self = \"vessels.urn:mrn:signalk:uuid:00000000-0000-4000-8000-000000000001\";\n"
         "};\n"
