@@ -205,7 +205,11 @@ skips a position that another device's message replaced before it was sent.
 ## Phases
 
 Each phase is one or more pull requests and leaves all platforms building.
-Phases 1 (#97) and 2 (#98) are merged. Phase 3 is in #99.
+Phases 1 (#97), 2 (#98) and 3 (#99) are merged. Phase 4 is in #100.
+
+Phase 4 uses our own stream over the `esp_twai_onchip.h` driver of ESP-IDF. The
+firmware grew by 62 KB, to 62% of flash on ESP32-S3 and 75% on AtomS3R, so there
+is no build switch. It ran in Espressif's emulator; a real bus is still to do.
 
 | # | Work | Done when |
 |---|---|---|
