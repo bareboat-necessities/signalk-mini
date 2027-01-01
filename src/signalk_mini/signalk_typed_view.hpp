@@ -33,7 +33,8 @@ public:
         if (!mapper_.map_field(store_.model(), field, out) || !out.path) return false;
         const auto receiver = source_for(field, out);
         if (out.object_kind == SignalKObjectKind::Attitude &&
-            (!store_.has_value(field) || !select_attitude(store_, receiver, out))) return false;
+            (!store_.has_value(field) || !select_attitude(store_, receiver, out,
+                [this](uint64_t last_update_us) { return timestamp_is_current(last_update_us); }))) return false;
         if (out.last_update_us == 0 && strcmp(out.path, signalk_path::SteeringAutopilotState) == 0) {
             out.last_update_us = store_.autopilot_state_last_update_us();
         }
