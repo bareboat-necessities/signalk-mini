@@ -27,10 +27,10 @@
 #include "types.hpp"
 #include "ubx_input.hpp"
 #include "udp_listener_stream.hpp"
-#if !defined(ARDUINO)
-#include "gpsd_input.hpp"
 #include "nmea2000_input.hpp"
 #include <n2k/receiver.hpp>
+#if !defined(ARDUINO)
+#include "gpsd_input.hpp"
 #endif
 
 namespace signalk_mini {
@@ -115,20 +115,20 @@ public:
                     return duration_cast<microseconds>(system_clock::now().time_since_epoch()).count();
                 });
             }
+#endif
             if (connector.protocol.kind == ConnectorProtocol::Nmea2000) {
                 slot->nmea2000_input.reset(new Nmea2000Input<Real>(store_));
                 slot->nmea2000_receiver.reset(new n2k::Receiver(receiver_format(connector.protocol.nmea2000.format)));
             }
-#endif
             connector_slots_.push_back(std::move(slot));
             ConnectorRuntimeSlot& runtime = *connector_slots_.back();
             if (!connector.enabled) continue;
             if (connector.protocol.kind == ConnectorProtocol::Nmea0183) runtime.started = start_nmea0183_connector(runtime);
             else if (connector.protocol.kind == ConnectorProtocol::SeaTalk1) runtime.started = start_seatalk_connector(runtime);
             else if (connector.protocol.kind == ConnectorProtocol::Ubx) runtime.started = start_ubx_connector(runtime);
+            else if (connector.protocol.kind == ConnectorProtocol::Nmea2000) runtime.started = start_nmea2000_connector(runtime);
 #if !defined(ARDUINO)
             else if (connector.protocol.kind == ConnectorProtocol::Gpsd) runtime.started = start_gpsd_connector(runtime);
-            else if (connector.protocol.kind == ConnectorProtocol::Nmea2000) runtime.started = start_nmea2000_connector(runtime);
 #endif
             if (!runtime.started) {
                 failed_index = i;
@@ -170,6 +170,7 @@ public:
     void for_each_gpsd_input(Fn&& fn) const {
         for (const auto& slot : connector_slots_) if (slot && slot->gpsd_input) fn(*slot->gpsd_input);
     }
+#endif
 
     template<typename Fn>
     void for_each_nmea2000_receiver(Fn&& fn) const {
@@ -180,7 +181,6 @@ public:
     bool waiting_for_device(size_t index) const {
         return index < connector_slots_.size() && reopens_device(connector_slot(index)) && loop_.valid(connector_slot(index).reconnect_event);
     }
-#endif
 
 private:
     static ship_data_model::SensorSource sensor_source_for_connector(const ConnectorConfig& connector) {
@@ -281,6 +281,8 @@ private:
         }
     };
 
+    static constexpr uint32_t Nmea2000Bitrate = 250000;
+
     struct ConnectorRuntimeSlot {
         ConnectorRuntimeSlot(ConnectorRuntime& owner_ref, size_t connector_index)
             : owner(owner_ref),
@@ -318,13 +320,13 @@ private:
         std::unique_ptr<UbxInput<Real>> ubx_input;
 #if !defined(ARDUINO)
         std::unique_ptr<GpsdInput<Real>> gpsd_input;
+#endif
         std::unique_ptr<Nmea2000Input<Real>> nmea2000_input;
         std::unique_ptr<n2k::Receiver> nmea2000_receiver;
         uint32_t messages_at_open = 0;
         uint8_t seconds_open = 0;
-#endif
-#if defined(__linux__)
-        async_event_loop::LinuxCanStream can_stream;
+#if defined(ASYNC_EVENT_LOOP_HAS_CAN)
+        async_event_loop::NativeCanStream can_stream;
 #endif
         ConnectorTcpServerHandler tcp_server_handler;
         ConnectorTcpRawServerHandler tcp_raw_server_handler;
@@ -377,6 +379,7 @@ private:
     bool start_gpsd_connector(ConnectorRuntimeSlot& slot) {
         return slot.config.transport.kind == ConnectorTransport::TcpClient && connect_tcp_client(slot);
     }
+#endif
 
     static n2k::Format receiver_format(Nmea2000Format format) {
         switch (format) {
@@ -390,12 +393,14 @@ private:
     bool start_nmea2000_connector(ConnectorRuntimeSlot& slot) {
         switch (slot.config.transport.kind) {
         case ConnectorTransport::TcpClient: return connect_tcp_client(slot);
+#if !defined(ARDUINO)
         case ConnectorTransport::Udp: return start_udp_listener(slot);
         case ConnectorTransport::Serial: {
             const size_t index = slot.index;
             slot.watch_event = loop_.on_repeat(1000, [this, index]() { watch_nmea2000_serial(index); });
             return slot.watch_event && open_nmea2000_device(slot);
         }
+#endif
         case ConnectorTransport::Can: return open_nmea2000_device(slot);
         default: return false;
         }
@@ -411,6 +416,7 @@ private:
         const size_t index = slot.index;
         bool opened = false;
         slot.nmea2000_receiver->reset();
+#if !defined(ARDUINO)
         if (slot.config.transport.kind == ConnectorTransport::Serial) {
             opened = slot.serial_stream.open(slot.config.transport.serial.device, slot.config.transport.serial.baud);
             if (opened) {
@@ -421,9 +427,15 @@ private:
                 set_up_gateway(slot);
             }
         }
-#if defined(__linux__)
+#endif
+#if defined(ASYNC_EVENT_LOOP_HAS_CAN)
         if (slot.config.transport.kind == ConnectorTransport::Can) {
-            opened = slot.can_stream.open(slot.config.transport.can.interface_name);
+            const CanTransportConfig& can = slot.config.transport.can;
+#if defined(ARDUINO)
+            opened = slot.can_stream.open(can.rx_pin, can.tx_pin, Nmea2000Bitrate);
+#else
+            opened = slot.can_stream.open(can.interface_name);
+#endif
             if (opened) slot.serial_event = loop_.on_bytes_ready(slot.can_stream, [this, index]() { handle_can_frames(index); });
         }
 #endif
@@ -436,9 +448,11 @@ private:
         ConnectorRuntimeSlot& slot = connector_slot(index);
         loop_.remove(slot.serial_event);
         slot.serial_event = async_event_loop::EventHandle{};
+#if !defined(ARDUINO)
         // An open file would give a replugged adapter another device name.
         slot.serial_stream.close();
-#if defined(__linux__)
+#endif
+#if defined(ASYNC_EVENT_LOOP_HAS_CAN)
         slot.can_stream.close();
 #endif
         disconnect_nmea2000(slot);
@@ -450,6 +464,7 @@ private:
         slot.nmea2000_input->disconnect(static_cast<SourceId>(FirstConnectorSourceId + slot.index), loop_.clock().micros());
     }
 
+#if !defined(ARDUINO)
     // Tells a USB gateway to pass everything on. This sends nothing to the bus.
     void set_up_gateway(ConnectorRuntimeSlot& slot) {
         slot.seconds_open = 0;
@@ -466,6 +481,7 @@ private:
         if (slot.serial_stream.lost()) return lose_nmea2000_device(index);
         if (slot.nmea2000_receiver->counters().messages == slot.messages_at_open && ++slot.seconds_open >= 5) set_up_gateway(slot);
     }
+#endif
 
     void handle_nmea2000_message(ConnectorRuntimeSlot& slot, const n2k::Message& message) {
         // Publish each message: another device may report the same values next.
@@ -473,10 +489,13 @@ private:
             listener_.on_connector_model_changed();
     }
 
-#if defined(__linux__)
+#if defined(ASYNC_EVENT_LOOP_HAS_CAN)
     void handle_can_frames(size_t index) {
-        using Result = async_event_loop::LinuxCanStream::Result;
+        using Result = async_event_loop::NativeCanStream::Result;
         ConnectorRuntimeSlot& slot = connector_slot(index);
+#if defined(ARDUINO)
+        slot.nmea2000_receiver->count_errors(slot.can_stream.take_dropped());
+#endif
         n2k::CanFrame frame;
         // Other connectors get their turn after a while on a busy bus.
         for (int i = 0; i < 256; ++i) {
@@ -490,7 +509,6 @@ private:
             }
         }
     }
-#endif
 #endif
 
     bool connect_tcp_client(ConnectorRuntimeSlot& slot) {
@@ -507,8 +525,8 @@ private:
         if (slot.ubx_input) slot.ubx_input->reset_stream();
 #if !defined(ARDUINO)
         if (slot.gpsd_input) slot.gpsd_input->on_disconnected(loop_.clock().micros());
-        if (slot.nmea2000_receiver) slot.nmea2000_receiver->reset();
 #endif
+        if (slot.nmea2000_receiver) slot.nmea2000_receiver->reset();
         slot.seatalk_input.reset_stream();
     }
 
@@ -535,13 +553,11 @@ private:
 
     void on_connector_tcp_disconnected(size_t index) {
         nmea_.disconnect(static_cast<SourceId>(FirstConnectorSourceId + index), 0, loop_.clock().micros());
-#if !defined(ARDUINO)
         ConnectorRuntimeSlot& slot = connector_slot(index);
+#if !defined(ARDUINO)
         if (slot.gpsd_input) slot.gpsd_input->on_disconnected(loop_.clock().micros());
-        if (slot.nmea2000_input) disconnect_nmea2000(slot);
-#else
-        (void)index;
 #endif
+        if (slot.nmea2000_input) disconnect_nmea2000(slot);
     }
 
     void on_connector_raw_connected(size_t index) { reset_connector_binary_stream(index); }
@@ -549,10 +565,7 @@ private:
 
     bool schedule_connector_reconnect(size_t index) {
         ConnectorRuntimeSlot& slot = connector_slot(index);
-        bool reconnects = slot.config.transport.kind == ConnectorTransport::TcpClient;
-#if !defined(ARDUINO)
-        reconnects = reconnects || reopens_device(slot);
-#endif
+        const bool reconnects = slot.config.transport.kind == ConnectorTransport::TcpClient || reopens_device(slot);
         if (!reconnects || !slot.config.reconnect.enabled) return false;
         if (loop_.valid(slot.reconnect_event)) return true;
         const uint32_t delay_ms = slot.reconnect_delay_ms == 0 ? slot.config.reconnect.initial_delay_ms : slot.reconnect_delay_ms;
@@ -560,12 +573,10 @@ private:
             ConnectorRuntimeSlot& reconnecting = connector_slot(index);
             reconnecting.reconnect_event = async_event_loop::EventHandle{};
             if (reconnecting.reconnect_count < UINT32_MAX) ++reconnecting.reconnect_count;
-#if !defined(ARDUINO)
             if (reopens_device(reconnecting)) {
                 open_nmea2000_device(reconnecting);
                 return;
             }
-#endif
             connect_tcp_client(reconnecting);
         });
         if (!slot.reconnect_event) return false;
@@ -643,9 +654,9 @@ private:
 #if !defined(ARDUINO)
             } else if (slot.config.protocol.kind == ConnectorProtocol::Gpsd) {
                 if (slot.gpsd_input && slot.gpsd_input->feed_octets(buf, static_cast<size_t>(n), source_id.source, loop_.clock().micros(), source)) changed = true;
+#endif
             } else if (slot.nmea2000_receiver) {
                 slot.nmea2000_receiver->bytes(buf, static_cast<size_t>(n), [&](const n2k::Message& message) { handle_nmea2000_message(slot, message); });
-#endif
             }
         }
         if (changed) listener_.on_connector_model_changed();

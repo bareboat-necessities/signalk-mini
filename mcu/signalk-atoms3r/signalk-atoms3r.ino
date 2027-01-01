@@ -41,6 +41,19 @@
 #define SIGNALK_NMEA_TX_PIN -1  // 2 - for atomS3R Uart Port.A
 #endif
 
+// Set to 1 to receive NMEA 2000 through a CAN transceiver. It only listens.
+#ifndef SIGNALK_N2K_CAN
+#define SIGNALK_N2K_CAN 0
+#endif
+
+#ifndef SIGNALK_CAN_TX_PIN
+#define SIGNALK_CAN_TX_PIN 5  // to TXD of an Atomic CAN Base
+#endif
+
+#ifndef SIGNALK_CAN_RX_PIN
+#define SIGNALK_CAN_RX_PIN 6  // from its RXD
+#endif
+
 #ifndef SIGNALK_STATUS_INTERVAL_MS
 #define SIGNALK_STATUS_INTERVAL_MS 1000
 #endif
@@ -54,6 +67,10 @@ namespace {
 constexpr size_t nmea_buffer_size = 160;
 char signalk_self_context[80]{};
 
+const signalk_mini::ConnectorConfig connectors[] = {
+  signalk_mini::make_nmea2000_can_connector(SIGNALK_CAN_RX_PIN, SIGNALK_CAN_TX_PIN)
+};
+
 signalk_mini::SignalKMiniConfig make_config() {
   const uint64_t chip_id = ESP.getEfuseMac();
   signalk_mini::signalk_make_uuid_context(
@@ -61,9 +78,9 @@ signalk_mini::SignalKMiniConfig make_config() {
     0x534b4d494e490000ULL ^ chip_id,
     0x41544f4d53335200ULL ^ (chip_id << 1));
   // MCU strategy: the sketch owns board-specific hardware I/O and feeds the
-  // typed protocol facade directly. The core app owns Signal K TCP serving and
-  // delta publishing only.
-  return signalk_mini::make_sketch_owned_io_config(
+  // typed protocol facade directly. The core app owns Signal K TCP serving,
+  // delta publishing and the NMEA 2000 connector.
+  signalk_mini::SignalKMiniConfig config = signalk_mini::make_sketch_owned_io_config(
     "signalk-mini-atoms3r",
     "atoms3r",
     SIGNALK_SERVER_PORT,
@@ -71,6 +88,11 @@ signalk_mini::SignalKMiniConfig make_config() {
     32,
     512,
     signalk_self_context);
+  if (SIGNALK_N2K_CAN) {
+    config.connectors = connectors;
+    config.connector_count = 1;
+  }
+  return config;
 }
 
 signalk_mini::SignalKMiniConfig config = make_config();
@@ -224,6 +246,10 @@ void draw_status() {
   M5.Display.println(nmea_lines_seen);
   M5.Display.print("accepted: ");
   M5.Display.println(nmea_lines_accepted);
+  if (SIGNALK_N2K_CAN) {
+    M5.Display.print("N2K messages: ");
+    M5.Display.println(app.nmea2000_message_count());
+  }
 
   const auto& model = app.store().model();
   if (model.wind.apparent.speed_kn.valid) {

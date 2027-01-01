@@ -128,11 +128,12 @@ public:
     uint32_t ubx_unsupported_frame_count() const {
         return ubx_total([](const ubx::ReceiverDiagnostics& d) { return d.unsupported_frame_count; });
     }
-#if !defined(ARDUINO)
     uint32_t nmea2000_message_count() const { return nmea2000_total(&n2k::Receiver::Counters::messages); }
-    // Damaged or unknown lines and frames from gateways.
+    // Damaged or unknown lines and frames from gateways. On ESP32, also frames
+    // that came while the sketch was busy for too long.
     uint32_t nmea2000_error_count() const { return nmea2000_total(&n2k::Receiver::Counters::errors); }
     bool connector_waiting_for_device(size_t index) const { return connectors_.waiting_for_device(index); }
+#if !defined(ARDUINO)
     uint32_t gpsd_record_count() const {
         return gpsd_total([](const gpsd::Diagnostics& d) { return d.record_count; });
     }
@@ -188,13 +189,13 @@ private:
         return total;
     }
 
-#if !defined(ARDUINO)
     uint32_t nmea2000_total(uint32_t n2k::Receiver::Counters::*counter) const {
         uint32_t total = 0;
         connectors_.for_each_nmea2000_receiver([&](const n2k::Receiver& receiver) { total += receiver.counters().*counter; });
         return total;
     }
 
+#if !defined(ARDUINO)
     template<typename Field>
     uint32_t gpsd_total(Field field) const {
         uint32_t total = 0;
@@ -204,15 +205,16 @@ private:
 #endif
 
     static bool supported_protocol(ConnectorProtocol protocol) {
-        if (protocol == ConnectorProtocol::Nmea0183 || protocol == ConnectorProtocol::SeaTalk1 || protocol == ConnectorProtocol::Ubx) return true;
+        if (protocol == ConnectorProtocol::Nmea0183 || protocol == ConnectorProtocol::SeaTalk1 || protocol == ConnectorProtocol::Ubx ||
+            protocol == ConnectorProtocol::Nmea2000) return true;
 #if !defined(ARDUINO)
-        if (protocol == ConnectorProtocol::Gpsd || protocol == ConnectorProtocol::Nmea2000) return true;
+        if (protocol == ConnectorProtocol::Gpsd) return true;
 #endif
         return false;
     }
 
     static bool supported_transport(ConnectorTransport transport) {
-#if defined(__linux__)
+#if defined(ASYNC_EVENT_LOOP_HAS_CAN)
         if (transport == ConnectorTransport::Can) return true;
 #endif
         return transport == ConnectorTransport::Serial ||
@@ -253,7 +255,11 @@ private:
             if (connector.access.allow_tx && (!connector.transport.udp.remote_host || !connector.transport.udp.remote_host[0] || connector.transport.udp.remote_port == 0)) return false;
             return connector.transport.udp.listen_port != 0 || (connector.transport.udp.remote_host && connector.transport.udp.remote_host[0] && connector.transport.udp.remote_port != 0);
         case ConnectorTransport::Can:
+#if defined(ARDUINO)
+            return connector.transport.can.rx_pin >= 0 && connector.transport.can.rx_pin != connector.transport.can.tx_pin;
+#else
             return connector.transport.can.interface_name && connector.transport.can.interface_name[0];
+#endif
         default:
             return false;
         }
@@ -265,6 +271,10 @@ private:
         const bool nmea2000 = connector.protocol.kind == ConnectorProtocol::Nmea2000;
         const bool can = connector.transport.kind == ConnectorTransport::Can;
         if (!nmea2000) return !can;
+#if defined(ARDUINO)
+        // No UDP receiver there, and its only serial port is the console.
+        if (!can && connector.transport.kind != ConnectorTransport::TcpClient) return false;
+#endif
         const auto format = connector.protocol.nmea2000.format;
         return connector.access.allow_rx && !connector.access.allow_tx && connector.transport.kind != ConnectorTransport::TcpServer &&
                format != Nmea2000Format::None && (format == Nmea2000Format::Can) == can;

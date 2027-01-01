@@ -25,13 +25,14 @@ class Receiver {
 public:
     struct Counters {
         uint32_t messages = 0;
-        uint32_t errors = 0; // damaged or unknown lines and frames
+        uint32_t errors = 0; // damaged, unknown or lost lines and frames
     };
 
     explicit Receiver(Format format) : format_(format) {}
 
     Format format() const { return format_; }
     const Counters& counters() const { return counters_; }
+    void count_errors(uint32_t count) { counters_.errors += count; }
 
     template<typename F>
     void frame(const CanFrame& frame, F&& on_message) {

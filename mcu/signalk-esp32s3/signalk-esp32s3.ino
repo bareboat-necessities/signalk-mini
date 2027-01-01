@@ -40,6 +40,19 @@
 #define SIGNALK_NMEA_TX_PIN -1
 #endif
 
+// Set to 1 to receive NMEA 2000 through a CAN transceiver. It only listens.
+#ifndef SIGNALK_N2K_CAN
+#define SIGNALK_N2K_CAN 0
+#endif
+
+#ifndef SIGNALK_CAN_TX_PIN
+#define SIGNALK_CAN_TX_PIN 4  // to TXD of a 3.3 V CAN transceiver
+#endif
+
+#ifndef SIGNALK_CAN_RX_PIN
+#define SIGNALK_CAN_RX_PIN 5  // from its RXD
+#endif
+
 #ifndef SIGNALK_STATUS_INTERVAL_MS
 #define SIGNALK_STATUS_INTERVAL_MS 1000
 #endif
@@ -53,13 +66,17 @@ namespace {
 constexpr size_t nmea_buffer_size = 160;
 char signalk_self_context[80]{};
 
+const signalk_mini::ConnectorConfig connectors[] = {
+  signalk_mini::make_nmea2000_can_connector(SIGNALK_CAN_RX_PIN, SIGNALK_CAN_TX_PIN)
+};
+
 signalk_mini::SignalKMiniConfig make_config() {
   const uint64_t chip_id = ESP.getEfuseMac();
   signalk_mini::signalk_make_uuid_context(
     signalk_self_context, sizeof(signalk_self_context),
     0x534b4d494e490000ULL ^ chip_id,
     0x47454e4553335333ULL ^ (chip_id << 1));
-  return signalk_mini::make_sketch_owned_io_config(
+  signalk_mini::SignalKMiniConfig config = signalk_mini::make_sketch_owned_io_config(
     "signalk-mini-esp32s3",
     "signalk-esp32s3",
     SIGNALK_SERVER_PORT,
@@ -67,6 +84,11 @@ signalk_mini::SignalKMiniConfig make_config() {
     32,
     512,
     signalk_self_context);
+  if (SIGNALK_N2K_CAN) {
+    config.connectors = connectors;
+    config.connector_count = 1;
+  }
+  return config;
 }
 
 signalk_mini::SignalKMiniConfig config = make_config();
@@ -194,7 +216,14 @@ void update_status() {
   Serial.print(" seen:");
   Serial.print(nmea_lines_seen);
   Serial.print(" accepted:");
-  Serial.println(nmea_lines_accepted);
+  Serial.print(nmea_lines_accepted);
+  if (SIGNALK_N2K_CAN) {
+    Serial.print(" N2K:");
+    Serial.print(app.nmea2000_message_count());
+    Serial.print(" lost:");
+    Serial.print(app.nmea2000_error_count());
+  }
+  Serial.println();
 }
 
 } // namespace

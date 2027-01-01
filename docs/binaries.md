@@ -78,7 +78,9 @@ matching board. These are application partitions for the min_spiffs
 layout, not merged flash images. Use the Arduino CLI and versions in the
 workflow, then run `bash ci/firmware.sh atoms3r` or
 `bash ci/firmware.sh esp32s3`. Flash/RAM figures are compiler reports.
-Neither sketch has a hardware test in CI.
+Neither sketch has a hardware test in CI. NMEA 2000 is off in these
+binaries; the [README](../README.md#nmea-2000-on-esp32) says how to build
+a sketch with it.
 
 ## CI and release controls
 
