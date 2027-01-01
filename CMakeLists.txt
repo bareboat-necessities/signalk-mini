@@ -90,13 +90,15 @@ file(GLOB _n2k_library CONFIGURE_DEPENDS "${_n2k_dir}/*.cpp")
 option(SIGNALK_MINI_N2K_PORTABLE "Build the NMEA2000 library without GNU extensions" ${MSVC})
 mark_as_advanced(SIGNALK_MINI_N2K_PORTABLE)
 if(SIGNALK_MINI_N2K_PORTABLE)
-  # GNU variadic macros, and arrays sized by a variable that is in fact constant
+  # GNU variadic macros, arrays sized by a variable that is in fact constant, and
+  # a limit that is positive where long has 32 bits, which lost negative values
   set(_n2k_portable)
   foreach(_source IN LISTS _n2k_library)
     get_filename_component(_name "${_source}" NAME)
     file(READ "${_source}" _text)
     string(REPLACE ", args...)" ", ...)" _text "${_text}")
     string(REPLACE "size_t strSize=Max_N2kProductInfoStrLen;" "constexpr size_t strSize=Max_N2kProductInfoStrLen;" _text "${_text}")
+    string(REPLACE "N2kInt32Min -2147483648L" "N2kInt32Min (-2147483647L - 1)" _text "${_text}")
     set(_copy "${CMAKE_CURRENT_BINARY_DIR}/n2k/${_name}")
     file(WRITE "${_copy}.new" "${_text}")
     configure_file("${_copy}.new" "${_copy}" COPYONLY)

@@ -32,9 +32,9 @@ public:
         if (!count || count > 64 || start + count > size_ * 8) return false;
         uint64_t value = 0;
         for (unsigned i = 0; i < count;) {
-            const size_t bit = start + i;
-            const unsigned offset = bit % 8, take = count - i < 8 - offset ? count - i : 8 - offset;
-            value |= static_cast<uint64_t>((data_[bit / 8] >> offset) & ((1u << take) - 1)) << i;
+            const size_t at = start + i;
+            const unsigned offset = at % 8, take = count - i < 8 - offset ? count - i : 8 - offset;
+            value |= static_cast<uint64_t>((data_[at / 8] >> offset) & ((1u << take) - 1)) << i;
             i += take;
         }
         out = value;
@@ -85,7 +85,7 @@ public:
     bool on_off(size_t start, bool& out) const { return lookup(start, 2, true, out); }
 
     // One bit, which has no "not available" code. False if it is not there.
-    bool bit(size_t start) const {
+    bool flag(size_t start) const {
         uint64_t value = 0;
         return raw(start, 1, value) && value;
     }

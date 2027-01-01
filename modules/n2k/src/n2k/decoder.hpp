@@ -801,8 +801,8 @@ private:
     // The fields that the position PGNs share.
     template<typename Report>
     static void ais_position(Context& c, Report& report, double speed_resolution, size_t speed_start = 128) {
-        report.position_accuracy = c.in.bit(104);
-        report.raim = c.in.bit(105);
+        report.position_accuracy = c.in.flag(104);
+        report.raim = c.in.flag(105);
         double lat, lon;
         if (coordinates(c, 72, 40, 32, 1e-7, lat, lon)) {
             report.latitude_deg.set(lat, c.now);
@@ -930,7 +930,7 @@ private:
             target.local(Field::Special);
             target.aid_to_navigation = true;
 #ifndef ARDUINO
-            target.virtual_aid.set(c.in.bit(182), c.now);
+            target.virtual_aid.set(c.in.flag(182), c.now);
 #endif
             return true;
         }
@@ -1051,7 +1051,7 @@ private:
         uint32_t destination = 0;
         if (addressed && c.in.integer(48, 32, destination)) {
             out.destination_mmsi.set(static_cast<int32_t>(destination), c.now);
-            out.retransmit = c.in.bit(86);
+            out.retransmit = c.in.flag(86);
         }
         stamp(c, out);
         out.message_type.set(header.type, c.now);
