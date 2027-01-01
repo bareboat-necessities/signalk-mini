@@ -48,18 +48,21 @@ public:
                 lines_.feed(data, count, [&](const char* text, size_t size) { line(text, size, on_message); }));
     }
 
-    // A datagram has whole lines and frames, whoever sent the one before.
+    // A datagram has whole lines and frames, whoever sent the one before. A
+    // message may still need the CAN frames of several datagrams.
     template<typename F>
     void datagram(const uint8_t* data, size_t count, F&& on_message) {
-        reset();
+        actisense_.reset();
+        lines_.reset();
         bytes(data, count, on_message);
         if (format_ == Format::YdRaw || format_ == Format::N2kAscii)
             counters_.errors += static_cast<uint32_t>(
                 lines_.end([&](const char* text, size_t size) { line(text, size, on_message); }));
     }
 
-    // Forgets an unfinished line or frame when the connection starts again.
+    // Forgets all that is unfinished when the connection starts again.
     void reset() {
+        frames_.reset();
         actisense_.reset();
         lines_.reset();
     }

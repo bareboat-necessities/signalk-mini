@@ -295,6 +295,37 @@ void noise() {
     }
 }
 
+// The rest of a message after a reconnect does not belong to the one that was
+// interrupted. Datagrams do continue the message of the one before.
+void reconnects() {
+    const Received next{Fix.pgn, Fix.source, counting(43, 100)};
+    const auto before = fast_packet(Fix, 1), after = fast_packet(next, 1);
+    for (size_t cut = 1; cut < before.size(); ++cut) {
+        std::vector<Received> got;
+        n2k::Receiver can(n2k::Format::Can), yd(n2k::Format::YdRaw);
+        auto datagram = [&](const n2k::CanFrame& frame) {
+            const std::string line = yd_line(frame);
+            yd.datagram(reinterpret_cast<const uint8_t*>(line.data()), line.size(), into(got));
+        };
+        for (size_t i = 0; i < cut; ++i) {
+            can.frame(before[i], into(got));
+            datagram(before[i]);
+        }
+        can.reset();
+        yd.reset();
+        for (size_t i = cut; i < after.size(); ++i) {
+            can.frame(after[i], into(got));
+            datagram(after[i]);
+        }
+        REQUIRE(got.empty());
+        for (const auto& frame : after) {
+            can.frame(frame, into(got));
+            datagram(frame);
+        }
+        REQUIRE((got == std::vector<Received>{next, next}));
+    }
+}
+
 void set_up() {
     // The command that is sent to an NGT-1 is a correct frame itself.
     uint8_t sum = 0;
@@ -308,6 +339,7 @@ int main() {
     actisense();
     text();
     noise();
+    reconnects();
     set_up();
     std::puts("NMEA 2000 format tests passed");
     return 0;

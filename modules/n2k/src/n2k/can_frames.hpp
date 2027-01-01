@@ -61,6 +61,11 @@ public:
         handler_.call = nullptr;
     }
 
+    // Forgets unfinished messages.
+    void reset() {
+        for (uint8_t i = 0; i < MaxN2kCANMsgs; ++i) N2kCANMsgBuf[i].FreeMessage();
+    }
+
 private:
     // Two devices can send fast-packet messages at the same time.
     static constexpr uint8_t MessagesAtOnce = 24;

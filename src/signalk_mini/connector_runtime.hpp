@@ -446,6 +446,7 @@ private:
     }
 
     void disconnect_nmea2000(ConnectorRuntimeSlot& slot) {
+        slot.nmea2000_receiver->reset();
         slot.nmea2000_input->disconnect(static_cast<SourceId>(FirstConnectorSourceId + slot.index), loop_.clock().micros());
     }
 
