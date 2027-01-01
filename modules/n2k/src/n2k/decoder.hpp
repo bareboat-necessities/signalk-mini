@@ -744,17 +744,17 @@ private:
         }
     }
 
-    static void pressure(Context& c, uint32_t source, uint32_t instance, double pascal) {
+    static void pressure(Context& c, uint32_t source, uint32_t instance, double pressure_pa) {
         using Zone = ship_data_model::EnvironmentZone;
         if (source == 0) {
-            c.model.env.barometric_pressure_bar.set(static_cast<Real>(pascal / 100000), c.now);
+            c.model.env.barometric_pressure_bar.set(static_cast<Real>(pressure_pa / 100000), c.now);
             stamp(c, c.model.env);
         } else if (source <= 5) { // water, steam, compressed air, hydraulic, filter
             const auto kind = static_cast<Zone>(static_cast<uint32_t>(Zone::water) + source - 1);
-            if (auto* system = zone(c, kind, instance)) system->pressure_pa.set(static_cast<Real>(pascal), c.now);
+            if (auto* system = zone(c, kind, instance)) system->pressure_pa.set(static_cast<Real>(pressure_pa), c.now);
         } else if (source == 7 || source == 8) { // oil, fuel
             if (auto* engine = record(c, Table::Engines, c.model.propulsion.engines, instance))
-                (source == 7 ? engine->oil_pressure_pa : engine->fuel_pressure_pa).set(static_cast<Real>(pascal), c.now);
+                (source == 7 ? engine->oil_pressure_pa : engine->fuel_pressure_pa).set(static_cast<Real>(pressure_pa), c.now);
         }
     }
 
