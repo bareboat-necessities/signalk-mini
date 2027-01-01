@@ -9,6 +9,7 @@ struct twai_onchip_node_config_t {
     struct {
         uint32_t bitrate;
     } bit_timing;
+    int8_t fail_retry_cnt;
     uint32_t tx_queue_depth;
     struct {
         uint32_t enable_listen_only : 1;

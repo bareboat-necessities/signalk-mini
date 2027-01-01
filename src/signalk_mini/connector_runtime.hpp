@@ -28,6 +28,7 @@
 #include "ubx_input.hpp"
 #include "udp_listener_stream.hpp"
 #include "nmea2000_input.hpp"
+#include <n2k/node.hpp>
 #include <n2k/receiver.hpp>
 #if !defined(ARDUINO)
 #include "gpsd_input.hpp"
@@ -119,6 +120,7 @@ public:
             if (connector.protocol.kind == ConnectorProtocol::Nmea2000) {
                 slot->nmea2000_input.reset(new Nmea2000Input<Real>(store_));
                 slot->nmea2000_receiver.reset(new n2k::Receiver(receiver_format(connector.protocol.nmea2000.format)));
+                if (connector.access.allow_tx) slot->nmea2000_node = make_nmea2000_node(*slot);
             }
             connector_slots_.push_back(std::move(slot));
             ConnectorRuntimeSlot& runtime = *connector_slots_.back();
@@ -152,6 +154,20 @@ public:
             }
         }
         return any;
+    }
+
+    bool transmit_nmea2000(const tN2kMsg& message) {
+        bool any = false;
+        for (auto& slot : connector_slots_) {
+            if (slot && slot->started && slot->nmea2000_node && slot->serial_event && slot->nmea2000_node->send(message)) any = true;
+        }
+        return any;
+    }
+
+    uint8_t nmea2000_address(size_t index) {
+        if (index >= connector_slots_.size()) return n2k::NoAddress;
+        ConnectorRuntimeSlot& slot = connector_slot(index);
+        return slot.nmea2000_node && slot.serial_event ? slot.nmea2000_node->address() : n2k::NoAddress;
     }
 
     uint32_t reconnect_count() const {
@@ -323,6 +339,7 @@ private:
 #endif
         std::unique_ptr<Nmea2000Input<Real>> nmea2000_input;
         std::unique_ptr<n2k::Receiver> nmea2000_receiver;
+        std::unique_ptr<n2k::Node> nmea2000_node; // only if the connector may send
         uint32_t messages_at_open = 0;
         uint8_t seconds_open = 0;
 #if defined(ASYNC_EVENT_LOOP_HAS_CAN)
@@ -401,7 +418,14 @@ private:
             return slot.watch_event && open_nmea2000_device(slot);
         }
 #endif
-        case ConnectorTransport::Can: return open_nmea2000_device(slot);
+        case ConnectorTransport::Can: {
+            const size_t index = slot.index;
+            if (slot.nmea2000_node) {
+                slot.watch_event = loop_.on_repeat(10, [this, index]() { poll_nmea2000_node(index); });
+                if (!slot.watch_event) return false;
+            }
+            return open_nmea2000_device(slot);
+        }
         default: return false;
         }
     }
@@ -432,16 +456,52 @@ private:
         if (slot.config.transport.kind == ConnectorTransport::Can) {
             const CanTransportConfig& can = slot.config.transport.can;
 #if defined(ARDUINO)
-            opened = slot.can_stream.open(can.rx_pin, can.tx_pin, Nmea2000Bitrate);
+            opened = slot.can_stream.open(can.rx_pin, can.tx_pin, Nmea2000Bitrate, slot.nmea2000_node != nullptr);
 #else
             opened = slot.can_stream.open(can.interface_name);
 #endif
             if (opened) slot.serial_event = loop_.on_bytes_ready(slot.can_stream, [this, index]() { handle_can_frames(index); });
+            if (opened && slot.nmea2000_node) slot.nmea2000_node->restart();
         }
 #endif
         if (!opened) return schedule_connector_reconnect(index);
-        slot.reconnect_delay_ms = slot.config.reconnect.initial_delay_ms;
+        // A server that may send and only causes errors has to slow down; see
+        // handle_nmea2000_message().
+        if (!slot.nmea2000_node) slot.reconnect_delay_ms = slot.config.reconnect.initial_delay_ms;
         return static_cast<bool>(slot.serial_event);
+    }
+
+    std::unique_ptr<n2k::Node> make_nmea2000_node(ConnectorRuntimeSlot& slot) const {
+        const Nmea2000ProtocolConfig& settings = slot.config.protocol.nmea2000;
+        n2k::NodeConfig node;
+        node.address = settings.address;
+        node.unique_number = settings.unique_number;
+        if (!node.unique_number) {
+            uint32_t hash = 2166136261u; // FNV-1a
+            for (const char* text : {config_.identity.self, config_.identity.server_name, slot.config.label})
+                for (; text && *text; ++text) hash = (hash ^ static_cast<uint8_t>(*text)) * 16777619u;
+            node.unique_number = (hash ^ hash >> 21) & n2k::MaxUniqueNumber;
+        }
+        node.model = config_.identity.server_name;
+        node.version = config_.identity.server_version;
+        return std::unique_ptr<n2k::Node>(new n2k::Node(node, [](void* context, const n2k::CanFrame& frame) {
+#if defined(ASYNC_EVENT_LOOP_HAS_CAN)
+            return static_cast<ConnectorRuntimeSlot*>(context)->can_stream.write_frame(frame.id, frame.size, frame.data);
+#else
+            (void)context;
+            (void)frame;
+            return false;
+#endif
+        }, &slot));
+    }
+
+    void poll_nmea2000_node(size_t index) {
+        ConnectorRuntimeSlot& slot = connector_slot(index);
+        if (!slot.serial_event) return;
+#if defined(ARDUINO) && defined(ASYNC_EVENT_LOOP_HAS_CAN)
+        if (slot.can_stream.bus_off()) return lose_nmea2000_device(index);
+#endif
+        slot.nmea2000_node->poll();
     }
 
     void lose_nmea2000_device(size_t index) {
@@ -484,6 +544,7 @@ private:
 #endif
 
     void handle_nmea2000_message(ConnectorRuntimeSlot& slot, const n2k::Message& message) {
+        slot.reconnect_delay_ms = slot.config.reconnect.initial_delay_ms;
         // Publish each message: another device may report the same values next.
         if (slot.nmea2000_input->feed(message, static_cast<SourceId>(FirstConnectorSourceId + slot.index), loop_.clock().micros()))
             listener_.on_connector_model_changed();
@@ -501,6 +562,7 @@ private:
         for (int i = 0; i < 256; ++i) {
             switch (slot.can_stream.read_frame(frame.id, frame.size, frame.data)) {
             case Result::Frame:
+                if (slot.nmea2000_node) slot.nmea2000_node->receive(frame);
                 slot.nmea2000_receiver->frame(frame, [&](const n2k::Message& message) { handle_nmea2000_message(slot, message); });
                 break;
             case Result::None: return;

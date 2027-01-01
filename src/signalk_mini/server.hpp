@@ -148,6 +148,14 @@ public:
     }
 #endif
 
+    // Sends a message to every NMEA 2000 network that the server may send to.
+    // The SetN2k...() functions of the NMEA2000 library fill a tN2kMsg. Returns
+    // false if no network took it, as in the first half second after the start.
+    bool transmit_nmea2000(const tN2kMsg& message) { return connectors_.transmit_nmea2000(message); }
+
+    // Address of this server on the bus, or n2k::NoAddress.
+    uint8_t nmea2000_address(size_t connector) { return connectors_.nmea2000_address(connector); }
+
     bool transmit_seatalk_frame(const seatalk::SeaTalkFrame& frame) { return connectors_.transmit_seatalk_frame(frame); }
 
     bool transmit_seatalk_pilot_key(seatalk::SeaTalkPilotKey key, bool long_press = false) {
@@ -268,7 +276,7 @@ private:
         }
     }
 
-    // NMEA 2000 only receives so far. Frames come from a CAN interface, the
+    // Only a CAN interface can also send. Frames come from a CAN interface, the
     // other formats from a gateway that this server connects to or listens for.
     static bool validate_nmea2000(const ConnectorConfig& connector) {
         const bool nmea2000 = connector.protocol.kind == ConnectorProtocol::Nmea2000;
@@ -279,7 +287,12 @@ private:
         if (!can && connector.transport.kind != ConnectorTransport::TcpClient) return false;
 #endif
         const auto format = connector.protocol.nmea2000.format;
-        return connector.access.allow_rx && !connector.access.allow_tx && connector.transport.kind != ConnectorTransport::TcpServer &&
+        if (connector.access.allow_tx &&
+            (!can || connector.protocol.nmea2000.address > n2k::MaxAddress || connector.protocol.nmea2000.unique_number > n2k::MaxUniqueNumber)) return false;
+#if defined(ARDUINO)
+        if (connector.access.allow_tx && connector.transport.can.tx_pin < 0) return false;
+#endif
+        return connector.access.allow_rx && connector.transport.kind != ConnectorTransport::TcpServer &&
                format != Nmea2000Format::None && (format == Nmea2000Format::Can) == can;
     }
 

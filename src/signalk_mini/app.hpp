@@ -85,6 +85,9 @@ public:
     uint32_t gpsd_device_mismatch_count() const { return server_.gpsd_device_mismatch_count(); }
 #endif
 
+    bool transmit_nmea2000(const tN2kMsg& message) { return server_.transmit_nmea2000(message); }
+    uint8_t nmea2000_address(size_t connector) { return server_.nmea2000_address(connector); }
+
     bool transmit_seatalk_frame(const seatalk::SeaTalkFrame& frame) {
         return server_.transmit_seatalk_frame(frame);
     }

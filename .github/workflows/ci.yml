@@ -59,7 +59,7 @@ jobs:
           sudo modprobe vcan || { sudo apt-get install -y "linux-modules-extra-$(uname -r)" && sudo modprobe vcan; }
           sudo ip link add vcan0 type vcan
           sudo ip link set vcan0 up
-      - name: Receive NMEA 2000 from it
+      - name: Receive and send NMEA 2000 there
         env:
           SIGNALK_MINI_REQUIRE_VCAN: 1
         run: |
