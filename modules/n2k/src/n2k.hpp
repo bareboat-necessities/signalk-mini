@@ -3,4 +3,5 @@
 
 #pragma once
 
-#include "n2k/library.hpp"
+// The decoder. Include n2k/library.hpp for the vendored NMEA2000 library.
+#include "n2k/decoder.hpp"

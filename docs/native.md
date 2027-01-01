@@ -38,6 +38,7 @@ Use a fresh build directory when switching profiles.
 | seatalk | signalk_mini/seatalk_input.hpp | store |
 | nmea0183 | signalk_mini/nmea0183_input.hpp | seatalk for tunneled frames, includes AIS |
 | ubx | signalk_mini/ubx_input.hpp | store |
+| n2k | signalk_mini/nmea2000_input.hpp | store |
 | gpsd | signalk_mini/gpsd_input.hpp | store, ArduinoJson 7 |
 | publishing | signalk_mini/publisher.hpp | store, ArduinoJson 7 |
 | transport | signalk_mini/connector_runtime.hpp | Linux (pkg-config) or Windows (Libevent CMake config), libevent, all input targets |

@@ -14,6 +14,7 @@
 #include "signalk_mini/nmea0183_input.hpp"
 #include "signalk_mini/seatalk_input.hpp"
 #include "signalk_mini/ubx_input.hpp"
+#include "signalk_mini/nmea2000_input.hpp"
 #if !defined(ARDUINO)
 #include "signalk_mini/gpsd_input.hpp"
 #endif

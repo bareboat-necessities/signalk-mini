@@ -248,6 +248,7 @@ public:
     void set_navigation(NavigationState<Real>* state) { navigation_ = state; }
     NavigationState<Real>* navigation() { return navigation_; }
     void source_overflow() { history_.source_overflow(); }
+    const FixHistory& fix_history() const { return history_; }
     NavigationSnapshot snapshot(uint64_t now_us) {
         auto frame = navigation_ ? navigation_->snapshot(now_us, dropped_change_count()) : NavigationSnapshot{};
         frame.source_overflows += history_.overflows();
@@ -434,6 +435,9 @@ public:
             changed(fix.speed_kn, before.speed_kn, ModelField::GnssSpeedKn);
             changed(fix.track_deg, before.track_deg, ModelField::GnssTrackDeg);
         }
+        changed(fix.track_magnetic_deg, before.track_magnetic_deg, ModelField::GnssTrackMagneticDeg);
+        changed(fix.gnss_system, before.gnss_system, ModelField::GnssSystemType);
+        changed(fix.integrity, before.integrity, ModelField::GnssIntegrityState);
         changed(fix.vertical_speed_m_s, before.vertical_speed_m_s, ModelField::GnssVerticalSpeedMs);
         changed(fix.timestamp_s, before.timestamp_s, ModelField::GnssTimestampS);
         changed(fix.date_day, before.date_day, ModelField::GnssDateDay);

@@ -62,6 +62,7 @@ public:
         if (position) h.lost = false;
         if (loss) {
             h.lost = true;
+            h.lost_at = now;
             h.position_seen = true;
             h.undated_position = false;
         }
@@ -74,6 +75,18 @@ public:
         return true;
     }
 
+    // Whether the receiver said within the last `period` that it has no fix,
+    // and sent no position since.
+    bool lost(ReceiverId id, uint64_t now, uint64_t period) const {
+        for (const auto& h : epochs_) if (h.used && h.id == id) return h.lost && now - h.lost_at <= period;
+        return false;
+    }
+    // Whether the receiver sent a time within the last `period`.
+    bool timed(ReceiverId id, uint64_t now, uint64_t period) const {
+        for (const auto& h : epochs_) if (h.used && h.id == id) return h.time >= 0 && now - h.received <= period;
+        return false;
+    }
+
     void disconnect(ReceiverId id) {
         for (auto& h : epochs_) if (h.used && h.id == id) h = {};
     }
@@ -84,6 +97,7 @@ private:
     struct Epoch {
         int64_t time = -1;
         uint64_t received = 0;
+        uint64_t lost_at = 0;
         int16_t year = 0;
         uint8_t month = 0, day = 0;
         ReceiverId id;

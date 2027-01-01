@@ -173,6 +173,7 @@ public:
         case ModelField::WindTrueDirectionDeg: return map_number(model.wind.truewind.direction_deg, signalk_path::EnvironmentWindDirectionTrue, out, UnitTransform::DegToRad);
         case ModelField::WindTrueDirectionMagneticDeg: return map_number(model.wind.truewind.direction_magnetic_deg, signalk_path::EnvironmentWindDirectionMagnetic, out, UnitTransform::DegToRad);
         case ModelField::WindTrueSpeedKn: return map_number(model.wind.truewind.speed_kn, signalk_path::EnvironmentWindSpeedTrue, out, UnitTransform::KnotsToMps);
+        case ModelField::WindSpeedOverGroundKn: return map_number(model.wind.speed_over_ground_kn, signalk_path::EnvironmentWindSpeedOverGround, out, UnitTransform::KnotsToMps);
         case ModelField::WindTrueSpeedMs: return map_number(model.wind.truewind.speed_m_s, signalk_path::EnvironmentWindSpeedTrue, out);
         case ModelField::WindSurfaceDirectionDeg: return map_number(model.wind.surface.direction_deg, signalk_path::EnvironmentWindSurfaceDirectionTrue, out, UnitTransform::DegToRad);
         case ModelField::WindSurfaceDirectionMagneticDeg: return map_number(model.wind.surface.direction_magnetic_deg, signalk_path::EnvironmentWindSurfaceDirectionMagnetic, out, UnitTransform::DegToRad);
