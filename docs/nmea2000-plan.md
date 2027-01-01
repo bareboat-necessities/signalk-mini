@@ -199,12 +199,13 @@ Points that need explicit tests:
 - Fast-packet PGNs unknown to the library must be registered, or YD RAW and CAN
   reassembly drops them.
 
-For phase 3: publish after each message rather than after each read. The publisher
+Phase 3 publishes after each message rather than after each read. The publisher
 skips a position that another device's message replaced before it was sent.
 
 ## Phases
 
 Each phase is one or more pull requests and leaves all platforms building.
+Phases 1 (#97) and 2 (#98) are merged. Phase 3 is in #99.
 
 | # | Work | Done when |
 |---|---|---|
