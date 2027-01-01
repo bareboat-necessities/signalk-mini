@@ -8,6 +8,7 @@
 #include "async_event_loop_arduino/arduino_serial_stream.hpp"
 // Arduino cores before ESP-IDF 5.5, and a few chips, lack this CAN driver.
 #if defined(ESP32) && __has_include(<esp_twai_onchip.h>)
+#include <esp_idf_version.h>
 #include <soc/soc_caps.h>
 #if SOC_TWAI_SUPPORTED
 #define ASYNC_EVENT_LOOP_HAS_CAN 1

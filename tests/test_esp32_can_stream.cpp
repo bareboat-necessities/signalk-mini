@@ -20,7 +20,8 @@ static int fail_step = 0; // 1: create, 2: register, 3: enable
 static int failures = 0;
 
 esp_err_t twai_new_node_onchip(const twai_onchip_node_config_t* config, twai_node_handle_t* out) {
-    if (fail_step == 1 || node) return -1;
+    // ESP-IDF before 5.5.2 wants a transmit queue even to listen.
+    if (fail_step == 1 || node || config->tx_queue_depth == 0) return -1;
     *out = node = new FakeNode{};
     node->config = *config;
     return ESP_OK;

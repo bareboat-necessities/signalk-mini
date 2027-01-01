@@ -256,6 +256,9 @@ private:
             return connector.transport.udp.listen_port != 0 || (connector.transport.udp.remote_host && connector.transport.udp.remote_host[0] && connector.transport.udp.remote_port != 0);
         case ConnectorTransport::Can:
 #if defined(ARDUINO)
+#if defined(ESP_IDF_VERSION) && ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 5, 2)
+            if (connector.transport.can.tx_pin < 0) return false; // the driver needs it
+#endif
             return connector.transport.can.rx_pin >= 0 && connector.transport.can.rx_pin != connector.transport.can.tx_pin;
 #else
             return connector.transport.can.interface_name && connector.transport.can.interface_name[0];

@@ -406,9 +406,9 @@ The CAN controller in the ESP32 (TWAI) receives NMEA 2000 through a CAN transcei
 
 ```cpp
 #define SIGNALK_N2K_CAN 1
-#define SIGNALK_CAN_TX_PIN 5
-#define SIGNALK_CAN_RX_PIN 6
 ```
+
+For other pins than these defaults, also define `SIGNALK_CAN_TX_PIN` and `SIGNALK_CAN_RX_PIN` there.
 
 | Sketch | Default TX, RX | Transceiver |
 |---|---|---|

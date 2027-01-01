@@ -38,7 +38,7 @@ public:
     ~Esp32CanStream() override { close(); }
 
     // tx_pin keeps the transmit input of the transceiver at rest. It can be -1
-    // if nothing is connected there.
+    // if nothing is connected there and ESP-IDF is 5.5.2 or later.
     bool open(int rx_pin, int tx_pin, uint32_t bitrate) {
         close();
         queue_ = xQueueCreate(QueueLength, sizeof(QueuedFrame));
@@ -49,6 +49,7 @@ public:
         config.io_cfg.quanta_clk_out = GPIO_NUM_NC;
         config.io_cfg.bus_off_indicator = GPIO_NUM_NC;
         config.bit_timing.bitrate = bitrate;
+        config.tx_queue_depth = 1; // never used, but ESP-IDF before 5.5.2 asks for it
         config.flags.enable_listen_only = true;
         twai_event_callbacks_t callbacks{};
         callbacks.on_rx_done = &Esp32CanStream::on_frame;

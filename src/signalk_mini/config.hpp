@@ -154,8 +154,8 @@ struct PinTransportConfig {
 
 struct CanTransportConfig {
     const char* interface_name = "can0"; // on Linux
-    // On ESP32, where the CAN transceiver is connected. Without tx_pin, keep
-    // the transmit input of the transceiver high.
+    // On ESP32, where the CAN transceiver is connected. Without tx_pin,
+    // which needs ESP-IDF 5.5.2, keep the transmit input of the transceiver high.
     int8_t rx_pin = -1;
     int8_t tx_pin = -1;
 };
