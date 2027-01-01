@@ -275,7 +275,8 @@ static AisPayload make_type24_part_a(uint32_t mmsi, const char* name) {
     return make_payload(bits);
 }
 
-static AisPayload make_type24_part_b(uint32_t mmsi, uint32_t ship_type, const char* vendor, const char* call_sign) {
+static AisPayload make_type24_part_b(uint32_t mmsi, uint32_t ship_type, const char* vendor, const char* call_sign,
+                                       uint32_t bow = 11, uint32_t port = 3) {
     std::string bits;
     append_bits(bits, 24, 6);
     append_bits(bits, 0, 2);
@@ -284,9 +285,9 @@ static AisPayload make_type24_part_b(uint32_t mmsi, uint32_t ship_type, const ch
     append_bits(bits, ship_type, 8);
     append_text(bits, vendor, 7);
     append_text(bits, call_sign, 7);
-    append_bits(bits, 11, 9);
+    append_bits(bits, bow, 9);
     append_bits(bits, 12, 9);
-    append_bits(bits, 3, 6);
+    append_bits(bits, port, 6);
     append_bits(bits, 4, 6);
     return make_payload(bits);
 }
@@ -491,6 +492,14 @@ int main() {
     feed_ais(type24_app, single_vdm_body(make_type24_part_b(981234567u, 37, "VEN5678", "CALL333")), type24_us);
     auto* tender = find_target(table24, 981234567);
     REQUIRE(tender && !tender->length_m.valid && !tender->beam_m.valid);
+
+    feed_ais(type24_app, single_vdm_body(make_type24_part_b(555000222u, 37, "VEN5678", "CALL222", 0, 0)), type24_us);
+    auto* dims = find_target(table24, 555000222);
+    REQUIRE(dims && dims->length_m.valid && dims->length_m.value == 12);
+    REQUIRE(dims->beam_m.valid && dims->beam_m.value == 4);
+    feed_ais(type24_app, single_vdm_body(make_type24_part_b(555000222u, 37, "VEN5678", "CALL222", 0, 3)), type24_us);
+    dims = find_target(table24, 555000222);
+    REQUIRE(dims && !dims->length_m.valid && dims->beam_m.valid && dims->beam_m.value == 7);
 
     auto broadcast = [&](uint32_t id, const char* text) {
         std::string bits;

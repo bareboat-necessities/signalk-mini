@@ -471,10 +471,12 @@ bool ais_parse_base_station(const char* payload,
 #ifndef ARDUINO
 template<typename Report>
 void ais_target_dimensions(ship_data_model::AisTargetData<Real>& target, const Report& report, uint64_t now_us) {
-    // Zero denotes an unavailable offset. Never infer overall dimensions from
-    // just one end, or replace an independent remote value with an AIS null.
+    // M.1371 encodes dimensions without a reference point as 0, L, 0, B.
+    // Other incomplete pairs cannot replace an independent remote value.
+    const bool dimensions_only = !report.dimension_to_bow_m.value && !report.dimension_to_port_m.value &&
+                                 report.dimension_to_stern_m.value && report.dimension_to_starboard_m.value;
     auto assign = [&](auto& value, ship_data_model::AisField field, int32_t a, int32_t b) {
-        if (a && b) {
+        if ((a && b) || dimensions_only) {
             target.local(field);
             value.set(static_cast<Real>(a + b), now_us);
         } else if (!target.remote(field)) value.valid = false;

@@ -405,7 +405,7 @@ static report age are independent. On desktop, each target retains the latest
 type 12/14 safety text (up to 95 characters), its source, monotonic receipt
 time and destination (zero for broadcast). This is received text, not proof
 of distress. Type 21 records virtual aid status. Types 5 and 24B populate
-length and beam in metres from paired offsets, excluding auxiliary craft
+length and beam in metres from paired offsets or dimensions-only reports, excluding auxiliary craft
 mother ship IDs. An unavailable coordinate leaves quality flags with the
 previous fix. VDO updates the own vessel separately.
 
