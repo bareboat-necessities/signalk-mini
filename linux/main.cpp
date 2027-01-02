@@ -106,6 +106,7 @@ const char* format_to_string(signalk_mini::Nmea2000Format format) {
     case signalk_mini::Nmea2000Format::Actisense: return "actisense";
     case signalk_mini::Nmea2000Format::YdRaw: return "ydraw";
     case signalk_mini::Nmea2000Format::N2kAscii: return "n2k_ascii";
+    case signalk_mini::Nmea2000Format::Ikonvert: return "ikonvert";
     }
     return "unknown";
 }

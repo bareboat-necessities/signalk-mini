@@ -222,6 +222,7 @@ private:
         if (text == "actisense") return signalk_mini::Nmea2000Format::Actisense;
         if (text == "ydraw") return signalk_mini::Nmea2000Format::YdRaw;
         if (text == "n2k_ascii") return signalk_mini::Nmea2000Format::N2kAscii;
+        if (text == "ikonvert" || text == "navlink2") return signalk_mini::Nmea2000Format::Ikonvert;
         return signalk_mini::Nmea2000Format::None;
     }
 
@@ -239,6 +240,7 @@ private:
         // What the gateways are delivered with.
         if (format == signalk_mini::Nmea2000Format::Actisense) connector.transport.serial.baud = 115200;
         if (format == signalk_mini::Nmea2000Format::YdRaw) connector.transport.serial.baud = 38400;
+        if (format == signalk_mini::Nmea2000Format::Ikonvert) connector.transport.serial.baud = 230400;
     }
 
     void load_reconnect(config_setting_t* connector_setting, signalk_mini::ConnectorConfig& connector) {

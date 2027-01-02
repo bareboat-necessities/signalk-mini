@@ -67,6 +67,20 @@ std::string ascii_line(const Received& m, const char* end = "\r\n") {
     return line + end;
 }
 
+std::string ikonvert_line(const Received& m, bool padded = false) {
+    static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string line = "!PDGY," + std::to_string(m.pgn) + ",3," + std::to_string(m.source) + ",255,483.236,";
+    for (size_t i = 0; i < m.data.size(); i += 3) {
+        uint32_t bits = 0;
+        for (size_t j = 0; j < 3; ++j) bits = bits << 8 | (i + j < m.data.size() ? m.data[i + j] : 0);
+        for (size_t j = 0; j < 4; ++j) {
+            if (i + j <= m.data.size()) line += digits[bits >> (18 - 6 * j) & 63];
+            else if (padded) line += '=';
+        }
+    }
+    return line + "\r\n";
+}
+
 void close_frame(Bytes& content) {
     uint8_t sum = 0;
     for (uint8_t byte : content) sum = static_cast<uint8_t>(sum + byte);
@@ -273,13 +287,89 @@ void text() {
     REQUIRE(got == std::vector<Received>{Fix} && ascii.counters().errors == errors + 1);
 }
 
+void ikonvert() {
+    Bytes stream;
+    std::vector<Received> expected;
+    append(stream, "$PDGY,TEXT,Digital_Yacht_iKonvert_v2.22_#AB-181018-12345_Mode:15\r\n");
+    for (size_t size : {size_t{1}, size_t{2}, size_t{3}, size_t{8}, size_t{43}, n2k::MaxMessageSize}) {
+        for (bool padded : {false, true}) {
+            expected.push_back({129029, 21, counting(size, 190)});
+            append(stream, ikonvert_line(expected.back(), padded));
+            append(stream, "$PDGY,000000,29,12,7,12345678,12,31\r\n");
+        }
+    }
+    every_split(n2k::Format::Ikonvert, stream, expected);
+
+    std::vector<Received> got;
+    n2k::Receiver receiver(n2k::Format::Ikonvert);
+    auto feed = [&](const std::string& line) {
+        receiver.bytes(reinterpret_cast<const uint8_t*>(line.data()), line.size(), into(got));
+    };
+    // A heading and a position, as another decoder reads them.
+    feed("!PDGY,127250,2,9,255,0.563,//ICfwAA/P8=\n!PDGY,129025,2,1,255,1.5,Q+NdDMSKMME\n");
+    REQUIRE((got == std::vector<Received>{{127250, 9, {0xff, 0xf2, 0x02, 0x7f, 0x00, 0x00, 0xfc, 0xff}},
+                                         {129025, 1, {0x43, 0xe3, 0x5d, 0x0c, 0xc4, 0x8a, 0x30, 0xc1}}}));
+
+    // The gateway tells that it is off the bus, and is asked about it once.
+    feed("$PDGY,000000,29,12,7,12345678,12,31\r\n");
+    REQUIRE(!receiver.take_off_bus());
+    feed("$PDGY,000000,,,,,,,\r\n");
+    REQUIRE(receiver.take_off_bus() && !receiver.take_off_bus());
+    feed("$PDGY,000000,,,,,,,\r\n");
+    receiver.reset();
+    REQUIRE(!receiver.take_off_bus() && receiver.counters().errors == 0);
+
+    got.clear();
+    uint32_t errors = 0;
+    for (const char* line : {"!PDGY,126992,3,2,255,0.563", "!PDGY,126992,255,AAAA", "!PDGY,262144,3,2,255,0.563,AAAA", "!PDGY,126992,8,2,255,0.563,AAAA",
+                             "!PDGY,126992,3,256,255,0.563,AAAA", "!PDGY,126992,3,2,256,0.563,AAAA", "!PDGY,,3,2,255,0.563,AAAA",
+                             "!PDGY,126992,3,2,255,0.563,AAAAA", "!PDGY,126992,3,2,255,0.563,AA-A", "!PDGY,126992,3,2,255,0.563,A===",
+                             "!PDGY,126992,3,2,255,0.563,=", "!PDGY,126992,3,2,255,0.563,====", "!PDGY,126992,3,2,255,0.563,AA=",
+                             "!PDGY,126992,3,2,255,0.563,AAAA,AAAA", "!PDGX,126992,3,2,255,0.563,AAAA", "PDGY", "$"}) {
+        feed(std::string(line) + "\r\n");
+        if (receiver.counters().errors != ++errors) std::fprintf(stderr, "accepted: %s\n", line);
+        REQUIRE(got.empty() && receiver.counters().errors == errors);
+    }
+    feed(ikonvert_line({126720, 1, counting(n2k::MaxMessageSize + 1)}));
+    REQUIRE(got.empty() && receiver.counters().errors == errors + 1);
+}
+
+void in_nmea0183() {
+    uint8_t buffer[n2k::MaxMessageSize];
+    n2k::Message message;
+    auto pcdin = [&](const std::string& text) { return n2k::parse_pcdin(text.data(), text.size(), buffer, message); };
+    REQUIRE(pcdin("$PCDIN,01F119,00000000,0F,2AAF00D1067414FF"));
+    REQUIRE(message.pgn == 127257 && message.source == 15 && Bytes(message.data, message.data + message.size) == (Bytes{0x2a, 0xaf, 0, 0xd1, 6, 0x74, 0x14, 0xff}));
+    REQUIRE(pcdin("$PCDIN,01F805,000C72EA,09," + std::string(2 * n2k::MaxMessageSize, 'a')));
+    REQUIRE(message.size == n2k::MaxMessageSize && message.data[n2k::MaxMessageSize - 1] == 0xaa);
+    for (const std::string& text : {std::string("$PCDIN,01F119,00000000,0F"), std::string("$PCDIN,01F119,00000000,0F,2"), std::string("$PCDIN,01F119,00000000,0F,2G"),
+                                    std::string("$PCDIN,F119,00000000,0F,2A"), std::string("$PCDIN,04F119,00000000,0F,2A"), std::string("$PCDIN,01F119,00000000,F,2A"),
+                                    std::string("$PCDIN,01F119,00000000,0F,2A,2A"), std::string("$PCDIN"), std::string("$PCDIN,,,,"),
+                                    "$PCDIN,01F805,000C72EA,09," + std::string(2 * n2k::MaxMessageSize + 2, 'a')})
+        REQUIRE(!pcdin(text));
+
+    n2k::CanFrame frame;
+    bool to_bus = true;
+    auto mxpgn = [&](const std::string& text) { return n2k::parse_mxpgn(text.data(), text.size(), frame, to_bus); };
+    // 20.7479619 N, 105.3783356 W
+    REQUIRE(mxpgn("$MXPGN,01F801,2801,C1308AC40C5DE343") && !to_bus);
+    REQUIRE(frame.id == can_id(129025, 1, 2) && frame.size == 8);
+    REQUIRE(Bytes(frame.data, frame.data + 8) == (Bytes{0x43, 0xe3, 0x5d, 0x0c, 0xc4, 0x8a, 0x30, 0xc1}));
+    REQUIRE(mxpgn("$MXPGN,01F113,63FE,030201") && !to_bus && frame.id == can_id(127251, 254, 6) && frame.size == 3 && frame.data[0] == 1);
+    REQUIRE(mxpgn("$MXPGN,01F113,B301,030201") && to_bus);
+    for (const char* text : {"$MXPGN,01F801,2801,C1308AC40C5DE3", "$MXPGN,01F801,2901,C1308AC40C5DE34343", "$MXPGN,01F801,2801", "$MXPGN,01F801,281,C1308AC40C5DE343",
+                             "$MXPGN,1F801,2801,C1308AC40C5DE343", "$MXPGN,FFF801,2801,C1308AC40C5DE343", "$MXPGN,01F801,2801,C1308AC40C5DE34X", "$MXPGN"})
+        REQUIRE(!mxpgn(text));
+}
+
 void noise() {
     std::mt19937 random(1);
-    for (auto format : {n2k::Format::Actisense, n2k::Format::YdRaw, n2k::Format::N2kAscii}) {
+    for (auto format : {n2k::Format::Actisense, n2k::Format::YdRaw, n2k::Format::N2kAscii, n2k::Format::Ikonvert}) {
         n2k::Receiver receiver(format);
         Bytes valid;
         if (format == n2k::Format::Actisense) valid = actisense_93(Fix);
         else if (format == n2k::Format::N2kAscii) append(valid, ascii_line(Fix));
+        else if (format == n2k::Format::Ikonvert) append(valid, ikonvert_line(Fix, true));
         else for (const auto& frame : fast_packet(Fix)) append(valid, yd_line(frame));
         size_t bytes = 0;
         for (int i = 0; i < 20000; ++i) {
@@ -331,6 +421,7 @@ void set_up() {
     uint8_t sum = 0;
     for (size_t i = 2; i < sizeof(n2k::ActisenseReceiveAll) - 2; ++i) sum = static_cast<uint8_t>(sum + n2k::ActisenseReceiveAll[i]);
     REQUIRE(sum == 0);
+    REQUIRE(std::string(reinterpret_cast<const char*>(n2k::IkonvertStart), sizeof(n2k::IkonvertStart)) == "$PDGY,N2NET_INIT,ALL\r\n");
 }
 } // namespace
 
@@ -338,6 +429,8 @@ int main() {
     frames();
     actisense();
     text();
+    ikonvert();
+    in_nmea0183();
     noise();
     reconnects();
     set_up();

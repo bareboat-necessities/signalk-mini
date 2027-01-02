@@ -7,6 +7,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "message.hpp"
 
@@ -112,6 +113,10 @@ private:
 inline const uint8_t ActisenseReceiveAll[] = {0x10, 0x02, 0xa1, 0x03, 0x11, 0x02, 0x00, 0x49, 0x10, 0x03};
 // Switches a Yacht Devices YDNU-02 to its RAW mode, also without using the bus.
 inline const uint8_t YachtDevicesRawMode[] = {'0', '\n'};
+// Lets an iKonvert go on the bus, where it takes an address of its own, and
+// pass on all messages.
+inline const uint8_t IkonvertStart[] = {'$', 'P', 'D', 'G', 'Y', ',', 'N', '2', 'N', 'E', 'T', '_',
+                                        'I', 'N', 'I', 'T', ',', 'A', 'L', 'L', '\r', '\n'};
 
 namespace detail {
 // Reads space-separated hexadecimal fields from a line.
@@ -221,19 +226,168 @@ inline bool parse_n2k_ascii(const char* line, size_t size, uint8_t (&buffer)[Max
     return true;
 }
 
+namespace detail {
+// Reads comma-separated fields from a line.
+class CommaText {
+public:
+    CommaText(const char* text, size_t size) : at_(text), end_(text + size) {}
+    // False after the last field.
+    bool next(const char*& text, size_t& size) {
+        if (!at_) return false;
+        text = at_;
+        while (at_ != end_ && *at_ != ',') ++at_;
+        size = static_cast<size_t>(at_ - text);
+        at_ = at_ == end_ ? nullptr : at_ + 1;
+        return true;
+    }
+    bool is(const char* expected) {
+        const char* text;
+        size_t size;
+        return next(text, size) && size == strlen(expected) && memcmp(text, expected, size) == 0;
+    }
+    bool decimal(uint32_t most, uint32_t& out) {
+        const char* text;
+        size_t size;
+        if (!next(text, size) || !size) return false;
+        uint32_t value = 0;
+        for (size_t i = 0; i < size; ++i) {
+            if (text[i] < '0' || text[i] > '9') return false;
+            value = value * 10 + static_cast<uint32_t>(text[i] - '0');
+            if (value > most) return false;
+        }
+        out = value;
+        return true;
+    }
+    bool hex(unsigned digits, uint32_t& out) {
+        const char* text;
+        size_t size;
+        return next(text, size) && size == digits && HexText(text, size).number(digits, out);
+    }
+    // The last field: pairs of digits.
+    bool hex_data(uint8_t* data, size_t capacity, size_t& count) {
+        const char* text;
+        size_t size;
+        if (!next(text, size) || at_ || size % 2 || size / 2 > capacity) return false;
+        HexText digits(text, size);
+        for (count = 0; count < size / 2; ++count) {
+            uint32_t value;
+            if (!digits.number(2, value)) return false;
+            data[count] = static_cast<uint8_t>(value);
+        }
+        return true;
+    }
+    // The last field: base64, with or without the padding at its end.
+    bool base64_data(uint8_t* data, size_t capacity, size_t& count) {
+        const char* text;
+        size_t size;
+        if (!next(text, size) || at_) return false;
+        if (size && size % 4 == 0 && text[size - 1] == '=' && text[--size - 1] == '=') --size;
+        if (size % 4 == 1 || size * 3 / 4 > capacity) return false;
+        uint32_t bits = 0;
+        count = 0;
+        for (size_t i = 0; i < size; ++i) {
+            const char c = text[i];
+            uint32_t value;
+            if (c >= 'A' && c <= 'Z') value = static_cast<uint32_t>(c - 'A');
+            else if (c >= 'a' && c <= 'z') value = static_cast<uint32_t>(c - 'a' + 26);
+            else if (c >= '0' && c <= '9') value = static_cast<uint32_t>(c - '0' + 52);
+            else if (c == '+') value = 62;
+            else if (c == '/') value = 63;
+            else return false;
+            bits = bits << 6 | value;
+            if (i % 4) data[count++] = static_cast<uint8_t>(bits >> (6 - 2 * (i % 4)));
+        }
+        return true;
+    }
+
+private:
+    const char* at_; // null after the last field
+    const char* end_;
+};
+} // namespace detail
+
+// Digital Yacht iKonvert and NavLink2 in RAW mode: a complete message as
+// "!PDGY,129029,3,2,255,483.236,UZ9FfR+b", with PGN, priority, source,
+// destination, time and data in base64.
+inline bool parse_ikonvert(const char* line, size_t size, uint8_t (&buffer)[MaxMessageSize], Message& out) {
+    detail::CommaText text(line, size);
+    const char* time;
+    size_t time_size;
+    uint32_t pgn, priority, source, destination;
+    size_t count;
+    if (!text.is("!PDGY") || !text.decimal(0x3ffff, pgn) || !text.decimal(7, priority) || !text.decimal(255, source) ||
+        !text.decimal(255, destination) || !text.next(time, time_size) || !text.base64_data(buffer, MaxMessageSize, count))
+        return false;
+    out = Message{};
+    out.pgn = pgn;
+    out.source = static_cast<uint8_t>(source);
+    out.data = buffer;
+    out.size = count;
+    return true;
+}
+
+// What these gateways say about themselves once a second. All fields are empty
+// while the gateway is not on the bus: "$PDGY,000000,,,,,,,".
+inline bool is_ikonvert_answer(const char* line, size_t size) { return size >= 6 && memcmp(line, "$PDGY,", 6) == 0; }
+inline bool ikonvert_is_off_bus(const char* line, size_t size) { return size >= 14 && memcmp(line, "$PDGY,000000,,", 14) == 0; }
+
+// NMEA 2000 in an NMEA 0183 sentence, without its checksum. $PCDIN has a
+// complete message, "$PCDIN,01F119,00000000,0F,2AAF00D1067414FF", with PGN,
+// time, source and data.
+inline bool parse_pcdin(const char* sentence, size_t size, uint8_t (&buffer)[MaxMessageSize], Message& out) {
+    detail::CommaText text(sentence, size);
+    const char* time;
+    size_t time_size;
+    uint32_t pgn, source;
+    size_t count;
+    if (!text.is("$PCDIN") || !text.hex(6, pgn) || pgn > 0x3ffff || !text.next(time, time_size) || !text.hex(2, source) ||
+        !text.hex_data(buffer, MaxMessageSize, count))
+        return false;
+    out = Message{};
+    out.pgn = pgn;
+    out.source = static_cast<uint8_t>(source);
+    out.data = buffer;
+    out.size = count;
+    return true;
+}
+
+// $MXPGN has one CAN frame, "$MXPGN,01F801,2801,C1308AC40C5DE343": PGN, then
+// send flag (1 bit), priority (3 bits), size (4 bits) and address, then the
+// data as one number, so that the last byte of the frame comes first.
+// Sets `to_bus` if the sentence asks a gateway to send the frame.
+template<typename Frame>
+inline bool parse_mxpgn(const char* sentence, size_t size, Frame& out, bool& to_bus) {
+    detail::CommaText text(sentence, size);
+    uint32_t pgn, attributes;
+    size_t count;
+    uint8_t data[8];
+    if (!text.is("$MXPGN") || !text.hex(6, pgn) || pgn > 0x3ffff || !text.hex(4, attributes) ||
+        !text.hex_data(data, sizeof(data), count) || count != (attributes >> 8 & 0xf))
+        return false;
+    Frame frame;
+    frame.id = (attributes >> 12 & 7) << 26 | pgn << 8 | (attributes & 0xff);
+    frame.size = static_cast<uint8_t>(count);
+    for (size_t i = 0; i < count; ++i) frame.data[i] = data[count - 1 - i];
+    to_bus = (attributes & 0x8000) != 0;
+    out = frame;
+    return true;
+}
+
 // Collects the lines of a byte stream. Longer ones than any format has are
 // dropped up to their end.
 class LineReader {
 public:
-    // Calls on_line(const char*, size_t) for each line that is not empty.
-    // Returns how many lines were too long.
+    static constexpr size_t MaxLineSize = 32 + 2 * MaxMessageSize;
+
+    // Calls on_line(const char*, size_t) for each line that is not empty. The
+    // text ends with a zero byte. Returns how many lines were too long.
     template<typename F>
     size_t feed(const uint8_t* bytes, size_t count, F&& on_line) {
         size_t errors = 0;
         for (size_t i = 0; i < count; ++i) {
             const char c = static_cast<char>(bytes[i]);
             if (c == '\r' || c == '\n' || c == '\0') errors += end(on_line);
-            else if (size_ < sizeof(line_)) line_[size_++] = c;
+            else if (size_ < MaxLineSize) line_[size_++] = c;
             else too_long_ = true;
         }
         return errors;
@@ -242,6 +396,7 @@ public:
     template<typename F>
     size_t end(F&& on_line) {
         const bool failed = too_long_;
+        line_[size_] = '\0';
         if (size_ && !failed) on_line(static_cast<const char*>(line_), size_);
         reset();
         return failed ? 1 : 0;
@@ -252,7 +407,7 @@ public:
     }
 
 private:
-    char line_[32 + 2 * MaxMessageSize]{};
+    char line_[MaxLineSize + 1]{};
     size_t size_ = 0;
     bool too_long_ = false;
 };
