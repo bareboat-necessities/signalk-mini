@@ -21,6 +21,7 @@ struct ActiveRouteData {
     Setting<SensorSource> source;
     Stamped<int32_t> total_messages;
     Stamped<int32_t> message_number;
+    char name[32] = {0};
     char mode = 0;
     char waypoint_id[16][16] = {{0}};
     Stamped<int32_t> waypoint_count;
@@ -58,8 +59,8 @@ struct WaypointNavigationData {
     Stamped<Real> bearing_true_deg;
     Stamped<Real> bearing_magnetic_deg;
     Stamped<Real> distance_nmi;
-    char to_waypoint_id[16] = {0};
-    char from_waypoint_id[16] = {0};
+    char to_waypoint_id[32] = {0};
+    char from_waypoint_id[32] = {0};
     uint64_t last_update_us = 0;
 };
 

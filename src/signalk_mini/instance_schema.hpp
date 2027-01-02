@@ -23,7 +23,7 @@ template<typename Record>
 struct InstanceSchema;
 
 static constexpr ModelField FirstInstanceField = ModelField::PropulsionEngines;
-static constexpr ModelField LastInstanceField = ModelField::EnvironmentZones;
+static constexpr ModelField LastInstanceField = ModelField::DeviceAlerts;
 
 inline bool is_instance_field(ModelField field) {
     return field >= FirstInstanceField && field <= LastInstanceField;
@@ -85,6 +85,46 @@ inline const char* instance_text(ship_data_model::ChargerMode value) {
     case E::primary: return "primary";
     case E::secondary: return "secondary";
     case E::echo: return "echo";
+    }
+    return nullptr;
+}
+
+inline const char* instance_text(ship_data_model::ConverterState value) {
+    using E = ship_data_model::ConverterState;
+    switch (value) {
+    case E::off: return "off";
+    case E::low_power: return "low power mode";
+    case E::fault: return "fault";
+    case E::bulk: return "bulk";
+    case E::absorption: return "absorption";
+    case E::float_charge: return "float";
+    case E::storage: return "storage";
+    case E::equalize: return "equalize";
+    case E::pass_through: return "pass thru";
+    case E::inverting: return "inverting";
+    case E::assisting: return "assisting";
+    }
+    return nullptr;
+}
+
+inline const char* instance_text(ship_data_model::ConditionState value) {
+    using E = ship_data_model::ConditionState;
+    switch (value) {
+    case E::good: return "good";
+    case E::warning: return "warning";
+    case E::error: return "error";
+    }
+    return nullptr;
+}
+
+// The Signal K alarm states.
+inline const char* instance_text(ship_data_model::AlertSeverity value) {
+    using E = ship_data_model::AlertSeverity;
+    switch (value) {
+    case E::caution: return "alert";
+    case E::warning: return "warn";
+    case E::alarm: return "alarm";
+    case E::emergency: return "emergency";
     }
     return nullptr;
 }
@@ -233,6 +273,39 @@ struct InstanceSchema<ship_data_model::InverterData<Real>> {
     }
 };
 
+// n2k-signalk puts the address of the device in front of the connection number,
+// but devices may take another address at any time.
+template<>
+struct InstanceSchema<ship_data_model::ConverterData> {
+    static int prefix(const ship_data_model::ConverterData& r, char* dst, size_t size) {
+        return snprintf(dst, size, "electrical.converters.%u", static_cast<unsigned>(r.instance));
+    }
+    template<typename Self, typename F>
+    static void fields(Self& r, F&& f) {
+        f("", "operatingState", r.operating_state);
+        f("", "temperatureState", r.temperature);
+        f("", "overloadState", r.overload);
+        f("", "lowDCVoltageState", r.low_dc_voltage);
+        f("", "rippleState", r.ripple);
+    }
+};
+
+template<>
+struct InstanceSchema<ship_data_model::DeviceAlertData> {
+    static int prefix(const ship_data_model::DeviceAlertData& r, char* dst, size_t size) {
+        static constexpr const char* Severities[] = {"caution", "warning", "alarm", "emergencyalarm"};
+        static constexpr const char* Categories[] = {"navigational", "technical", "other"};
+        return snprintf(dst, size, "notifications.nmea.%s.%s.%u", Severities[static_cast<size_t>(r.kind.severity)],
+                        Categories[static_cast<size_t>(r.kind.category)], static_cast<unsigned>(r.kind.system));
+    }
+    template<typename Self, typename F>
+    static void fields(Self& r, F&& f) {
+        char id[8];
+        snprintf(id, sizeof(id), "%u", static_cast<unsigned>(r.kind.id));
+        f("", static_cast<const char*>(id), r.report);
+    }
+};
+
 template<typename Real>
 struct InstanceSchema<ship_data_model::AcBusData<Real>> {
     static int prefix(const ship_data_model::AcBusData<Real>& r, char* dst, size_t size) {
@@ -304,7 +377,8 @@ struct InstanceSchema<ship_data_model::ZoneEnvData<Real>> {
 
 static constexpr size_t InstanceSlotCount =
     ship_data_model::EngineCapacity + ship_data_model::BatteryCapacity + ship_data_model::ChargerCapacity +
-    ship_data_model::InverterCapacity + ship_data_model::AcBusCapacity + ship_data_model::DcSourceCapacity +
-    ship_data_model::SwitchBankCapacity + ship_data_model::TankCapacity + ship_data_model::EnvironmentZoneCapacity;
+    ship_data_model::InverterCapacity + ship_data_model::ConverterCapacity + ship_data_model::AcBusCapacity + ship_data_model::DcSourceCapacity +
+    ship_data_model::SwitchBankCapacity + ship_data_model::TankCapacity + ship_data_model::EnvironmentZoneCapacity +
+    ship_data_model::DeviceAlertCapacity;
 
 } // namespace signalk_mini

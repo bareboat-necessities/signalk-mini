@@ -15,6 +15,7 @@
 #include <n2k/library.hpp>
 #include <signalk_mini/nmea2000_input.hpp>
 #include <signalk_mini/publisher.hpp>
+#include <signalk_mini/signalk_full_model_writer.hpp>
 
 #define REQUIRE(x) do { if (!(x)) { std::fprintf(stderr, "FAILED %s:%d: %s\n", __FILE__, __LINE__, #x); std::exit(1); } } while (0)
 
@@ -115,10 +116,58 @@ void claimed_addresses() {
     bus.input.disconnect(FirstConnectorSourceId, bus.now);
     REQUIRE(!known(1) && !known(3));
 }
+
+// What the alerts, the radio, the pilot and the route are called in Signal K.
+void other_messages() {
+    Bus bus;
+    auto raw = [&](uint32_t pgn, const std::vector<uint8_t>& data, uint8_t source) {
+        REQUIRE(bus.input.feed({pgn, source, data.data(), data.size()}, FirstConnectorSourceId, bus.now));
+    };
+    std::vector<uint8_t> alert(28, 0), text = {0x12, 5, 0, 0xe9, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 1, '"', 'H', 'o', 't', '"', '\\', '!', 4, 1, 'E', 'R'};
+    alert[0] = 0x12;
+    alert[1] = 5;
+    alert[3] = 0xe9;
+    alert[4] = 3;
+    alert[27] = 2;
+    raw(126985, text, Gps);
+    REQUIRE(bus.publish().values.empty());
+    raw(126983, alert, Gps);
+    raw(127750, {1, 0, 3, 0xff, 0xff, 0xff, 0xff, 0xff}, Gps);
+    raw(65379, {0x3b, 0x9f, 0x40, 0, 0, 0, 0, 0xff}, Plotter);
+    raw(65345, {0x3b, 0x9f, 0x10, 0x27, 0xff, 0xff, 0xff, 0xff}, Plotter);
+    SetN2kPGN129285(bus.msg, 0, 1, 2, N2kdir_forward, "Home", N2kDD002_No);
+    REQUIRE(AppendN2kPGN129285(bus.msg, 1, "Harbour", 42, -70) && AppendN2kPGN129285(bus.msg, 2, "Buoy", 42.5, -70.25));
+    bus.send(Plotter);
+    Sink sink = bus.publish();
+    const std::string hot = "\"message\":\"\\\"Hot\\\"\\\\!\",\"location\":\"ER\"}";
+    REQUIRE(sink.text("n2k-20 notifications.nmea.alarm.technical.5.1001") == "{\"state\":\"alarm\",\"method\":[\"visual\",\"sound\"]," + hot);
+    REQUIRE(sink.text("n2k-20 electrical.converters.0.operatingState") == "\"bulk\"");
+    REQUIRE(sink.text("n2k-21 steering.autopilot.state") == "\"auto\"");
+    sink.near("n2k-21 steering.autopilot.target.windAngleApparent", 1);
+    REQUIRE(sink.text("n2k-21 navigation.courseGreatCircle.activeRoute.name") == "\"Home\"");
+    REQUIRE(sink.text("n2k-21 navigation.courseGreatCircle.previousPoint.id") == "\"Harbour\"");
+    REQUIRE(sink.text("n2k-21 navigation.courseGreatCircle.nextPoint.id") == "\"Buoy\"");
+
+    // A client that connects later gets the same, and REST too.
+    Sink snapshot;
+    REQUIRE(bus.publisher->publish_current(snapshot, bus.now));
+    for (const auto& value : sink.values) REQUIRE(snapshot.text(value.first.c_str()) == value.second);
+    char json[4096];
+    SignalKJsonStreamWriter out(json, sizeof(json));
+    REQUIRE(SignalKFullModelWriter<float>().write_api_path(out, "vessels/self", *bus.store, bus.config, bus.now) == SignalKModelWriteResult::Written);
+    JsonDocument doc;
+    REQUIRE(!deserializeJson(doc, json));
+    REQUIRE(doc["notifications"]["nmea"]["alarm"]["technical"]["5"]["1001"]["value"]["message"] == "\"Hot\"\\!");
+
+    alert[27] = 1;
+    raw(126983, alert, Gps);
+    REQUIRE(bus.publish().text("n2k-20 notifications.nmea.alarm.technical.5.1001") == "{\"state\":\"normal\",\"method\":[]," + hot);
+}
 } // namespace
 
 int main() {
     claimed_addresses();
+    other_messages();
     Bus bus;
     // Two devices that report the same values stay apart.
     SetN2kPGN129025(bus.msg, 42.25, -70.5);

@@ -251,6 +251,15 @@ Every device on the bus is a source of its own: the label `n2k-35` stands for th
 
 A serial or CAN device that is missing at start, or unplugged later, is opened again as soon as it returns, with the delays of the `reconnect` block. An NGT-1 is told to pass on all messages, and a YDNU-02 to use RAW mode. Batteries, engines, tanks and similar devices are published by instance, such as `electrical.batteries.0.voltage`.
 
+Besides navigation, engines, electrical systems, tanks, environment and AIS, these messages are understood:
+
+- **Alerts** (126983 and 126985) become Signal K notifications, `notifications.nmea.<type>.<category>.<system>.<id>`. An alert whose text has not been heard yet is published with its number.
+- **DSC calls** of a VHF radio (129808) go where those of NMEA 0183 go, `notifications.dsc`.
+- **Active route** (129285): the names of the route and of the two waypoints of the current leg.
+- **Combined chargers and inverters** (127750): `electrical.converters.<connection>`.
+- **Autopilots**: the heading to steer (127237), and the state, target heading and target wind angle that Raymarine (65345, 65359, 65360, 65379, 126720) and Simrad (65305, 65341) pilots report.
+- **SAE J1939 engines** at the addresses 0 and 1, which become the engines 0 and 1: speed, load, torque, temperatures, pressures, fuel rate, alternator voltage and hours.
+
 ### Sending to NMEA 2000
 
 A `can` connector with `allow_tx = true` makes the server a device of its own on the bus. It claims an address, tells other devices who it is when they ask, and sends a heartbeat every minute. It does not send Signal K values by itself: a program that contains the server decides what to send. Sending through gateways (`serial`, `tcp_client`, `udp`) is not available; `allow_tx` is an error there.

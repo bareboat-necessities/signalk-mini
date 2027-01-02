@@ -70,6 +70,7 @@ inline constexpr char NavigationCourseGreatCircleOriginElapsedTime[] = "navigati
 inline constexpr char NavigationCourseGreatCircleDestinationTime[] = "navigation.courseGreatCircle.destination.time";
 inline constexpr char NavigationCourseGreatCircleTimeToGo[] = "navigation.courseGreatCircle.timeToGo";
 inline constexpr char NavigationCourseGreatCirclePreviousPointId[] = "navigation.courseGreatCircle.previousPoint.id";
+inline constexpr char NavigationCourseGreatCircleActiveRouteName[] = "navigation.courseGreatCircle.activeRoute.name";
 inline constexpr char NavigationCourseGreatCircleArrivalCircleRadius[] = "navigation.courseGreatCircle.arrivalCircleRadius";
 inline constexpr char NavigationAisOwnVessel[] = "navigation.ais.ownVessel";
 inline constexpr char NavigationAisDataLinkStatus[] = "navigation.ais.dataLinkStatus";
@@ -104,6 +105,7 @@ inline constexpr char SteeringAutopilotState[] = "steering.autopilot.state";
 inline constexpr char SteeringAutopilotHeadingMagnetic[] = "steering.autopilot.headingMagnetic";
 inline constexpr char SteeringAutopilotTargetHeadingMagnetic[] = "steering.autopilot.target.headingMagnetic";
 inline constexpr char SteeringAutopilotTargetHeadingTrue[] = "steering.autopilot.target.headingTrue";
+inline constexpr char SteeringAutopilotTargetWindAngleApparent[] = "steering.autopilot.target.windAngleApparent";
 inline constexpr char SteeringAutopilotWarnings[] = "steering.autopilot.warnings";
 
 inline constexpr char PropulsionMainEngineInstance[] = "propulsion.main.engineInstance";

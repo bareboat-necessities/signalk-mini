@@ -86,6 +86,14 @@ public:
         }
     }
 
+    void operator()(const char*, const char* name, const ship_data_model::InstanceValue<ship_data_model::DeviceAlertReport>& field) {
+        SignalKInstanceLeaf<Real> leaf;
+        leaf.present = field.valid && field.value.state != ship_data_model::AlertState::unknown;
+        leaf.value.kind = SignalKMappedValueKind::Alert;
+        leaf.value.alert = &field.value;
+        emit(leaf, name, field);
+    }
+
 private:
     void emit(SignalKInstanceLeaf<Real>& leaf, const char* suffix, const ship_data_model::InstanceState& state) {
         leaf.suffix = suffix;
@@ -190,11 +198,13 @@ InstanceTableRef<Real> instance_table(ship_data_model::DataModel<Real>& model, M
     case ModelField::ElectricalBatteries: return ref(model.batteries.banks);
     case ModelField::ElectricalChargers: return ref(model.electrical.chargers);
     case ModelField::ElectricalInverters: return ref(model.electrical.inverters);
+    case ModelField::ElectricalConverters: return ref(model.electrical.converters);
     case ModelField::ElectricalAcBuses: return ref(model.electrical.ac_buses);
     case ModelField::ElectricalDcSources: return ref(model.electrical.dc_sources);
     case ModelField::ElectricalSwitchBanks: return ref(model.electrical.switch_banks);
     case ModelField::Tanks: return ref(model.fluids.tanks);
     case ModelField::EnvironmentZones: return ref(model.env.zones);
+    case ModelField::DeviceAlerts: return ref(model.notifications.device_alerts);
     default: return {};
     }
 }

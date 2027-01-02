@@ -67,6 +67,14 @@ public:
             store_.mark_changed(ModelField::RouteWaypointArrivalCircleEntered, id, now);
             store_.mark_changed(ModelField::RouteWaypointPerpendicularPassed, id, now);
         }
+        if (decoded.route_name) store_.mark_changed(ModelField::RouteActiveName, id, now);
+        if (decoded.from_waypoint) store_.mark_changed(ModelField::RouteWaypointFromId, id, now);
+        if (decoded.to_waypoint) store_.mark_changed(ModelField::RouteWaypointToId, id, now);
+        if (decoded.pilot_state) {
+            store_.mark_changed(ModelField::AutopilotMode, id, now);
+            store_.mark_changed(ModelField::AutopilotEnabled, id, now);
+        }
+        if (decoded.dsc) store_.mark_changed(ModelField::DscStructuredNotification, id, now);
         if (decoded.ais_target) store_.mark_changed(ModelField::AisTargetsObject, id, now);
         if (decoded.ais_own_vessel) store_.mark_changed(ModelField::AisOwnVesselObject, id, now);
         if (decoded.ais_safety) store_.mark_changed(ModelField::AisSafetyObject, id, now);
@@ -152,6 +160,9 @@ private:
             add(ModelField::SeaDepthBelowKeelM, m.sea.depth_below_keel_m.revision);
             add(ModelField::SeaTransducerToKeelM, m.sea.transducer_to_keel_m.revision);
             add(ModelField::SteeringRudderAngleDeg, m.steering.rudder.angle_deg.revision);
+            add(ModelField::AutopilotWindAngleCommandDeg, m.autopilot.controller.wind_angle_command_deg.revision);
+            add(ModelField::RouteHeadingSteeringCommandTrueDeg, m.route.heading_steering_command.heading_true_deg.revision);
+            add(ModelField::RouteHeadingSteeringCommandMagneticDeg, m.route.heading_steering_command.heading_magnetic_deg.revision);
             add(ModelField::RouteLogTotalDistanceNmi, m.route.log.total_distance_nmi.revision);
             add(ModelField::RouteLogTripDistanceNmi, m.route.log.trip_distance_nmi.revision);
             add(ModelField::RouteApbXteNmi, m.route.apb.xte_nmi.revision);
@@ -172,7 +183,7 @@ private:
         }
 
     private:
-        static constexpr size_t Capacity = 46;
+        static constexpr size_t Capacity = 49;
         struct Value {
             ModelField field;
             uint8_t revision;
@@ -214,11 +225,13 @@ private:
         case n2k::Table::Batteries: return ModelField::ElectricalBatteries;
         case n2k::Table::Chargers: return ModelField::ElectricalChargers;
         case n2k::Table::Inverters: return ModelField::ElectricalInverters;
+        case n2k::Table::Converters: return ModelField::ElectricalConverters;
         case n2k::Table::AcBuses: return ModelField::ElectricalAcBuses;
         case n2k::Table::DcSources: return ModelField::ElectricalDcSources;
         case n2k::Table::SwitchBanks: return ModelField::ElectricalSwitchBanks;
         case n2k::Table::Tanks: return ModelField::Tanks;
         case n2k::Table::Zones: return ModelField::EnvironmentZones;
+        case n2k::Table::Alerts: return ModelField::DeviceAlerts;
         }
         return ModelField::None;
     }

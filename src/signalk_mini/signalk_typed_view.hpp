@@ -183,6 +183,8 @@ private:
         case ModelField::GnssSatelliteSnrDb0:
             return latest_timestamp(model.gnss.sky_view.last_update_us,
                                     model.gnss.satellites_in_view.last_update_us);
+        case ModelField::RouteActiveName:
+            return model.route.active.last_update_us;
         case ModelField::RouteApbArrivalCircleEntered:
         case ModelField::RouteApbPerpendicularPassed:
         case ModelField::RouteApbDestinationId:
@@ -294,7 +296,7 @@ private:
                                  ModelField::SeaCurrentDirectionMagneticDeg, model.sea.current_direction_magnetic_deg.last_update_us);
         default:
             if (mapped.path && strcmp(mapped.path, signalk_path::SteeringAutopilotState) == 0) {
-                return store_.autopilot_state_source_id();
+                return store_.autopilot_state_receiver();
             }
             return store_.receiver_for(field);
         }

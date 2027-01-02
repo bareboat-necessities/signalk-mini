@@ -60,6 +60,7 @@ struct AutopilotData {
     Setting<bool> gps_and_nav_modes;
 
     Stamped<Real> heading_command_deg;
+    Stamped<Real> wind_angle_command_deg; // apparent; positive to starboard
     Setting<bool> enabled;
     Stamped<Real> heading_deg;
     Stamped<Real> heading_error_deg;

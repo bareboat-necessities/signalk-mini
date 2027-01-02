@@ -10,6 +10,7 @@
 #include <string.h>
 #include <initializer_list>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include <n2k/library.hpp>
@@ -360,6 +361,232 @@ void route() {
     bus.changes();
     bus.send();
     REQUIRE(bus.changes().empty());
+
+    SetN2kPGN129285(bus.msg, 0, 1, 2, N2kdir_forward, "Home", N2kDD002_No);
+    REQUIRE(AppendN2kPGN129285(bus.msg, 1, "Harbour", 42, -70));
+    REQUIRE(AppendN2kPGN129285(bus.msg, 2, "", 42.5, -70.25));
+    REQUIRE(AppendN2kPGN129285(bus.msg, 3, "Buoy", 43, -70.5));
+    snprintf(r.waypoint.to_waypoint_id, sizeof(r.waypoint.to_waypoint_id), "old");
+    const std::vector<uint8_t> whole(bus.msg.Data, bus.msg.Data + bus.msg.DataLen);
+    bus.send();
+    REQUIRE(std::string(r.active.name) == "Home" && std::string(r.waypoint.from_waypoint_id) == "Harbour");
+    REQUIRE(r.waypoint.to_waypoint_id[0] == '\0'); // it has no name
+    REQUIRE((bus.changes() == std::vector<ModelField>{ModelField::RouteActiveName, ModelField::RouteWaypointFromId, ModelField::RouteWaypointToId}));
+    for (size_t size = 0; size < whole.size(); ++size) REQUIRE(bus.raw(129285, {whole.begin(), whole.begin() + static_cast<long>(size)}));
+}
+
+// A course to steer, and the messages of Raymarine and Simrad pilots.
+void autopilot() {
+    Bus bus;
+    auto& pilot = bus.model.autopilot.controller;
+    auto& command = bus.model.route.heading_steering_command;
+    auto steer = [&](tN2kHeadingReference reference, double heading) {
+        SetN2kPGN127237(bus.msg, N2kOnOff_Off, N2kOnOff_Off, N2kOnOff_Off, N2kOnOff_Off, N2kSM_HeadingControl, N2kTM_RudderLimitControlled,
+                        reference, N2kRDO_NoDirectionOrder, N2kDoubleNA, heading, N2kDoubleNA, N2kDoubleNA, N2kDoubleNA, N2kDoubleNA,
+                        N2kDoubleNA, N2kDoubleNA, N2kDoubleNA);
+        bus.send();
+    };
+    steer(N2khr_true, 1);
+    VALUE(command.heading_true_deg, 180 / Pi, 1e-2);
+    REQUIRE(!command.heading_magnetic_deg.valid);
+    steer(N2khr_magnetic, 2);
+    VALUE(command.heading_magnetic_deg, 360 / Pi, 1e-2);
+    steer(N2khr_Unavailable, 3);
+    steer(N2khr_true, N2kDoubleNA);
+    REQUIRE((bus.changes() == std::vector<ModelField>{ModelField::RouteHeadingSteeringCommandTrueDeg, ModelField::RouteHeadingSteeringCommandMagneticDeg}));
+
+    auto raymarine = [&](uint32_t pgn, std::vector<uint8_t> data) {
+        data.insert(data.begin(), {0x3b, 0x9f});
+        data.resize(pgn == 126720 ? 21 : 8, 0xff);
+        REQUIRE(bus.raw(pgn, data));
+    };
+    auto simrad = [&](uint32_t pgn, std::vector<uint8_t> data) {
+        data.insert(data.begin(), {0x41, 0x9f});
+        data.resize(8, 0xff);
+        return bus.raw(pgn, data);
+    };
+    auto is = [&](bool enabled, AutopilotMode mode) {
+        const auto changes = bus.changes();
+        return pilot.enabled.value == enabled && (!enabled || pilot.mode.value == mode) && has(changes, ModelField::AutopilotEnabled) &&
+               bus.from(ModelField::AutopilotMode, Gps);
+    };
+    raymarine(65360, {0xff, 0xff, 0xff, 0x10, 0x27}); // 1 rad
+    VALUE(command.heading_magnetic_deg, 180 / Pi, 1e-2);
+    raymarine(65359, {0xff, 0x20, 0x4e, 0x10, 0x27});
+    VALUE(bus.model.ins.imu.heading_true_deg, 360 / Pi, 1e-2);
+    VALUE(bus.model.ins.imu.heading_magnetic_deg, 180 / Pi, 1e-2);
+    raymarine(65345, {0x50, 0xc3}); // 5 rad
+    VALUE(pilot.wind_angle_command_deg, 5 * 180 / Pi - 360, 1e-2);
+    REQUIRE(has(bus.changes(), ModelField::AutopilotWindAngleCommandDeg));
+    raymarine(65379, {0x40, 0, 0, 0});
+    REQUIRE(is(true, AutopilotMode::compass));
+    raymarine(65379, {0, 1, 0, 0});
+    REQUIRE(is(true, AutopilotMode::wind));
+    raymarine(65379, {0x80, 1, 0, 0});
+    REQUIRE(is(true, AutopilotMode::nav));
+    raymarine(65379, {0, 0, 0, 0});
+    REQUIRE(is(false, AutopilotMode::nav));
+    raymarine(65379, {0x77, 0x77, 0, 0}); // unknown
+    REQUIRE(bus.changes().empty());
+    raymarine(126720, {0xf0, 0x81, 0x84, 1, 2, 3, 0x46, 4});
+    REQUIRE(is(true, AutopilotMode::wind));
+    raymarine(126720, {0xf0, 0x81, 0x84, 1, 2, 3, 0x40, 0});
+    REQUIRE(is(false, AutopilotMode::wind));
+    REQUIRE(!bus.raw(126720, {0x3b, 0x9f, 0xf0, 0x81, 0x85, 1, 2, 3, 0x46, 4}));
+
+    REQUIRE(simrad(65305, {0, 10, 0x10, 0}) && is(true, AutopilotMode::compass));
+    REQUIRE(simrad(65305, {0, 10, 0x10, 4}) && is(true, AutopilotMode::wind));
+    REQUIRE(simrad(65305, {0, 10, 0x50, 0}) && is(true, AutopilotMode::nav));
+    REQUIRE(simrad(65305, {0, 10, 8, 0}) && is(false, AutopilotMode::nav));
+    REQUIRE(!simrad(65305, {0, 2, 0x10, 0}));
+    REQUIRE(simrad(65341, {0xff, 0xff, 2, 0xff, 0x20, 0x4e}));
+    VALUE(command.heading_magnetic_deg, 360 / Pi, 1e-2);
+    REQUIRE(simrad(65341, {0xff, 0xff, 3, 0xff, 0x10, 0x27}));
+    VALUE(pilot.wind_angle_command_deg, 180 / Pi, 1e-2);
+    bus.changes();
+    // The same numbers mean other things to other makers and industries.
+    REQUIRE(!bus.raw(65379, {0x3c, 0x9f, 0x40, 0, 0, 0, 0, 0}) && !bus.raw(65379, {0x3b, 0x1f, 0x40, 0, 0, 0, 0, 0}));
+    REQUIRE(bus.changes().empty());
+}
+
+// Engines with SAE J1939.
+void truck_engines() {
+    Bus bus;
+    auto& engines = bus.model.propulsion.engines;
+    const std::vector<uint8_t> speed = {0xff, 0xff, 155, 0x80, 0x25, 0xff, 0xff, 0xff}; // 30%, 1200 rpm
+    REQUIRE(!bus.raw(61444, speed, 2));
+    REQUIRE(bus.raw(61444, speed, 1) && !engines.find(0));
+    REQUIRE(bus.raw(61444, speed, 0));
+    const auto* engine = engines.find(0);
+    REQUIRE(engine && engines.find(1));
+    VALUE(engine->speed_hz, 20, 1e-5);
+    VALUE(engine->torque_ratio, 0.3, 1e-5);
+    REQUIRE(bus.raw(61443, {0xff, 0xff, 75}, 0));
+    VALUE(engine->load_ratio, 0.75, 1e-5);
+    REQUIRE(bus.raw(65253, {0x20, 0x4e, 0, 0, 0xff, 0xff, 0xff, 0xff}, 0)); // 1000 h
+    VALUE(engine->run_time_s, 3.6e6, 1);
+    REQUIRE(bus.raw(65262, {120, 0xff, 0x80, 0x2b, 0xff, 0xff, 0xff, 0xff}, 0));
+    VALUE(engine->temperature_k, 353.15, 1e-3);
+    VALUE(engine->oil_temperature_k, 348.15, 1e-3);
+    REQUIRE(bus.raw(65263, {50, 0xff, 0xff, 100, 0xff, 0xff, 40, 0xff}, 0));
+    VALUE(engine->fuel_pressure_pa, 200000, 1);
+    VALUE(engine->oil_pressure_pa, 400000, 1);
+    VALUE(engine->coolant_pressure_pa, 80000, 1);
+    REQUIRE(bus.raw(65266, {100, 0}, 0)); // 5 l/h
+    VALUE(engine->fuel_rate_m3_s, 0.005 / 3600, 1e-10);
+    REQUIRE(bus.raw(65270, {0xff, 60, 0xff, 0xff, 0xff, 0x20, 0x4e, 0xff}, 0));
+    VALUE(engine->boost_pressure_pa, 120000, 1);
+    VALUE(engine->exhaust_temperature_k, 625.15, 1e-2);
+    REQUIRE(bus.raw(65271, {0xff, 0xff, 0x1c, 1, 0xff, 0xff, 0xff, 0xff}, 0));
+    VALUE(engine->alternator_voltage_v, 14.2, 1e-5);
+    // 0xfb and above is not a value.
+    bus.changes();
+    REQUIRE(bus.raw(61444, {0xff, 0xff, 0xfb, 0, 0xfb, 0xff, 0xff, 0xff}, 0) && bus.raw(61444, std::vector<uint8_t>(8, 0xff), 0));
+    REQUIRE(bus.changes().empty());
+    VALUE(engine->speed_hz, 20, 1e-5);
+}
+
+std::vector<uint8_t> alert_message(uint8_t type_category, uint16_t id, uint8_t state, uint8_t flags = 0, uint8_t instance = 0) {
+    std::vector<uint8_t> out(28, 0);
+    out[0] = type_category;
+    out[1] = 5;
+    out[3] = static_cast<uint8_t>(id);
+    out[4] = static_cast<uint8_t>(id >> 8);
+    out[13] = instance;
+    out[16] = flags;
+    out[27] = state;
+    return out;
+}
+
+std::vector<uint8_t> alert_texts(uint8_t type_category, uint16_t id, const std::string& text, const std::string& location) {
+    auto out = alert_message(type_category, id, 0);
+    out.resize(17);
+    for (const auto& s : {text, location}) {
+        out.push_back(static_cast<uint8_t>(s.size() + 2));
+        out.push_back(1);
+        out.insert(out.end(), s.begin(), s.end());
+    }
+    return out;
+}
+
+void alerts() {
+    Bus bus;
+    auto& table = bus.model.notifications.device_alerts;
+    const DeviceAlertKey key{AlertSeverity::alarm, AlertCategory::technical, 5, 1001};
+    REQUIRE(bus.raw(126983, alert_message(0x12, 1001, 2)));
+    const auto* alert = table.find(0, key);
+    REQUIRE(alert && alert->report.value.state == AlertState::active && !alert->report.value.silenced);
+    REQUIRE(std::string(alert->report.value.text) == "NMEA 2000 alert 1001");
+    REQUIRE((bus.changes() == std::vector<ModelField>{ModelField::DeviceAlerts}));
+    REQUIRE(bus.raw(126985, alert_texts(0x12, 1001, "High temperature", "Engine room")));
+    REQUIRE(std::string(alert->report.value.text) == "High temperature" && std::string(alert->report.value.location) == "Engine room");
+    REQUIRE(alert->report.value.state == AlertState::active && bus.changes().size() == 1);
+    REQUIRE(bus.raw(126985, alert_texts(0x12, 1001, "High temperature", "Engine room")));
+    REQUIRE(bus.changes().empty());
+    REQUIRE(bus.raw(126983, alert_message(0x12, 1001, 2, 1)));
+    REQUIRE(alert->report.value.silenced && !alert->report.value.acknowledged && std::string(alert->report.value.text) == "High temperature");
+    REQUIRE(bus.raw(126983, alert_message(0x12, 1001, 4)) && alert->report.value.acknowledged);
+    // The same alert about something else is over.
+    REQUIRE(bus.raw(126983, alert_message(0x12, 1001, 1, 0, 9)) && alert->report.value.state == AlertState::active);
+    REQUIRE(bus.raw(126983, alert_message(0x12, 1001, 1)) && alert->report.value.state == AlertState::normal);
+
+    // Texts of alerts that never were active make room for an active one.
+    bus.changes();
+    for (uint16_t id = 0; id < 2 * DeviceAlertCapacity; ++id) REQUIRE(bus.raw(126985, alert_texts(0x08, id, "Spare", "")));
+    REQUIRE(table.count() == table.capacity());
+    for (uint16_t id = 0; id < 2 * DeviceAlertCapacity; ++id) {
+        REQUIRE(bus.raw(126983, alert_message(0x01, static_cast<uint16_t>(2000 + id), 2)));
+        for (size_t i = 0; i < table.capacity(); ++i) table.records[i].report.pending = false; // published
+    }
+    for (uint16_t id = 0; id < DeviceAlertCapacity; ++id)
+        REQUIRE(table.find(0, {AlertSeverity::emergency, AlertCategory::navigational, 5, static_cast<uint16_t>(2000 + id)}));
+    bus.now += 61000000; // nobody repeats these any more
+    REQUIRE(bus.raw(126983, alert_message(0x05, 3000, 2)));
+    REQUIRE(table.find(0, {AlertSeverity::warning, AlertCategory::navigational, 5, 3000}));
+}
+
+std::vector<uint8_t> dsc_message(uint8_t category, uint8_t nature, uint8_t end, double lat = 36.5) {
+    tN2kMsg m;
+    m.SetPGN(129808);
+    m.AddByte(category == 112 ? 112 : 116);
+    m.AddByte(category);
+    for (uint8_t pair : {33, 80, 40, 7, 90}) m.AddByte(pair);
+    m.AddByte(nature);
+    m.AddByte(126);
+    for (int i = 0; i < 12; ++i) m.AddByte(0xff);
+    m.AddVarStr("");
+    m.Add4ByteDouble(lat, 1e-7);
+    m.Add4ByteDouble(-122.25, 1e-7);
+    m.Add4ByteUInt(45240u * 10000u);
+    for (uint8_t pair : {36, 60, 0, 0, 10}) m.AddByte(pair);
+    m.AddByte(end);
+    return {m.Data, m.Data + m.DataLen};
+}
+
+void dsc() {
+    Bus bus;
+    auto& comm = bus.model.comm.dsc;
+    auto& distress = bus.model.notifications.dsc.distress;
+    REQUIRE(bus.raw(129808, dsc_message(112, 105, 127)));
+    REQUIRE((bus.changes() == std::vector<ModelField>{ModelField::DscStructuredNotification}));
+    const auto& call = comm.latest_call;
+    REQUIRE(call.source.value == SensorSource::nmea2000 && call.priority == DscPriority::distress);
+    REQUIRE(std::string(call.sender_mmsi) == "338040079" && std::string(call.address_or_distress_mmsi) == "366000001");
+    REQUIRE(call.nature_or_first_telecommand.value == 105 && call.communication_or_second_telecommand.value == 126);
+    VALUE(call.latitude_deg, 36.5, 1e-7);
+    VALUE(call.longitude_deg, -122.25, 1e-7);
+    VALUE(call.utc_time_s, 45240, 1e-2);
+    REQUIRE(distress.active && !distress.acknowledged && comm.distress_count.value == 1 && comm.call_count.value == 1);
+    bus.now += 1000000;
+    REQUIRE(bus.raw(129808, dsc_message(112, 105, 127)));
+    REQUIRE(call.duplicate && distress.repeat_count.value == 2 && comm.distress_count.value == 1);
+    REQUIRE(bus.raw(129808, dsc_message(112, 105, 122)));
+    REQUIRE(distress.acknowledged && comm.acknowledged_count.value == 1);
+    REQUIRE(bus.raw(129808, dsc_message(108, 118, 117, 200))); // no such latitude
+    REQUIRE(bus.model.notifications.dsc.safety.active && !call.latitude_deg.valid && call.end_signal_type == DscEndSignalType::unknown);
+    REQUIRE(bus.raw(129808, dsc_message(100, 100, 127)) && comm.call_count.value == 4);
+    const auto whole = dsc_message(112, 105, 127);
+    for (size_t size = 0; size < whole.size(); ++size) REQUIRE(bus.raw(129808, {whole.begin(), whole.begin() + static_cast<long>(size)}));
 }
 
 void engines() {
@@ -442,6 +669,10 @@ void electrical() {
     REQUIRE(bus.raw(127509, {1, 0, 0, 0xd0 | 3}));
     const auto* inverter = e.inverters.find(1);
     REQUIRE(inverter && inverter->operating_state.value == InverterState::fault && inverter->enabled.value);
+    REQUIRE(bus.raw(127750, {1, 3, 9, 0xe4, 0xff, 0xff, 0xff, 0xff}));
+    const auto* converter = e.converters.find(3);
+    REQUIRE(converter && converter->operating_state.value == ConverterState::inverting && converter->temperature.value == ConditionState::good);
+    REQUIRE(converter->overload.value == ConditionState::warning && converter->low_dc_voltage.value == ConditionState::error && !converter->ripple.valid);
 
     tN2kBinaryStatus bank;
     N2kResetBinaryStatus(bank);
@@ -628,21 +859,21 @@ void ais() {
 void malformed() {
     Bus bus;
     REQUIRE(!bus.raw(65280, {1, 2, 3}));
-    const uint32_t pgns[] = {126992, 127245, 127250, 127251, 127252, 127257, 127258, 127488, 127489, 127493, 127497, 127501, 127503, 127504,
+    const uint32_t pgns[] = {61443, 61444, 65253, 65262, 65263, 65266, 65270, 65271, 126983, 126985, 127237, 127750, 129285, 129808, 126992, 127245, 127250, 127251, 127252, 127257, 127258, 127488, 127489, 127493, 127497, 127501, 127503, 127504,
                              127505, 127506, 127507, 127508, 127509, 127510, 127511, 127513, 127751, 128259, 128267, 128275, 129025, 129026,
                              129029, 129038, 129039, 129040, 129041, 129283, 129284, 129291, 129539, 129540, 129793, 129794, 129798, 129801,
                              129802, 129809, 129810, 130306, 130310, 130311, 130312, 130313, 130314, 130316, 130576, 130577};
     // Too short for any value.
     for (uint32_t pgn : pgns)
         for (size_t size : {size_t{0}, size_t{1}}) {
-            REQUIRE(bus.raw(pgn, std::vector<uint8_t>(size, 0xff)));
+            REQUIRE(bus.raw(pgn, std::vector<uint8_t>(size, 0xff), 0));
             REQUIRE(bus.changes().empty());
         }
     // "Not available" is all ones, except that signed numbers have a zero sign bit.
-    for (uint32_t pgn : {126992, 127488, 127489, 127493, 127497, 127501, 127503, 127504, 127505, 127506, 127507, 127508, 127509, 127510, 127511,
+    for (uint32_t pgn : {61443, 61444, 65253, 65262, 65263, 65266, 65270, 65271, 126983, 126985, 127237, 127750, 129285, 129808, 126992, 127488, 127489, 127493, 127497, 127501, 127503, 127504, 127505, 127506, 127507, 127508, 127509, 127510, 127511,
                          127513, 127751, 128259, 128275, 129026, 129038, 129039, 129040, 129041, 129283, 129291, 129540, 129793, 129794,
                          129798, 129801, 129802, 129809, 129810, 130306, 130310, 130312, 130313, 130314, 130316, 130577}) {
-        REQUIRE(bus.raw(pgn, std::vector<uint8_t>(223, 0xff)));
+        REQUIRE(bus.raw(pgn, std::vector<uint8_t>(223, 0xff), 0));
         REQUIRE(bus.changes().empty());
     }
     const double na = N2kDoubleNA;
@@ -668,7 +899,17 @@ void malformed() {
         for (auto& b : data) b = next();
         data.shrink_to_fit();
         bus.now += 1000;
-        bus.raw(pgns[static_cast<size_t>(i) % (sizeof(pgns) / sizeof(pgns[0]))], data, next());
+        bus.raw(pgns[static_cast<size_t>(i) % (sizeof(pgns) / sizeof(pgns[0]))], data, next() % (i % 3 ? 224 : 2));
+    }
+    // The makers' messages are told apart by their first bytes.
+    for (int i = 0; i < 20000; ++i) {
+        std::vector<uint8_t> data = {static_cast<uint8_t>(i % 2 ? 0x3b : 0x41), 0x9f};
+        auto next = [&] { return static_cast<uint8_t>((seed = seed * 1103515245u + 12345u) >> 16); };
+        data.resize(2 + next() % 20);
+        for (size_t k = 2; k < data.size(); ++k) data[k] = next();
+        if (i % 3 == 0 && data.size() > 4) { data[2] = 0xf0; data[3] = i % 2 ? 0x81 : 10; data[4] = 0x84; }
+        data.shrink_to_fit();
+        for (uint32_t pgn : {65305, 65341, 65345, 65359, 65360, 65379, 126720}) bus.raw(pgn, data);
     }
 }
 } // namespace
@@ -682,7 +923,11 @@ int main() {
     system_time();
     satellites();
     route();
+    autopilot();
     engines();
+    truck_engines();
+    alerts();
+    dsc();
     electrical();
     tanks_and_environment();
     ais();

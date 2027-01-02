@@ -19,6 +19,7 @@
 #include "batteries/batteries_data.hpp"
 #include "electrical/electrical_data.hpp"
 #include "comm/comm_data.hpp"
+#include "comm/dsc_calls.hpp"
 #include "notifications/notifications_data.hpp"
 #include "appliances/appliances_data.hpp"
 #include "audio_video/audio_video_data.hpp"
