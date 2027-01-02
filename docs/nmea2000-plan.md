@@ -185,8 +185,9 @@ We parse all fields ourselves. The library parses 44 of the 64 PGNs that
 3. **AIS** (phase 2): 129038–129041, 129793, 129794, 129798, 129801, 129802, 129809,
    129810. Both protocols share the target update logic.
 4. **Later** (phase 6): 127750 converters, 129285 route, 126983 and 126985 alerts,
-   129808 DSC, J1939 engine PGNs, and Raymarine, Simrad, Navico and Fusion
-   proprietary PGNs.
+   129808 DSC, 127237 heading to steer, J1939 engine PGNs, and the autopilots of
+   Raymarine and Simrad. Left out: 130567 watermakers, Raymarine and Simrad alarms,
+   Fusion and other Navico PGNs.
 
 Points that need explicit tests:
 
@@ -205,7 +206,8 @@ skips a position that another device's message replaced before it was sent.
 ## Phases
 
 Each phase is one or more pull requests and leaves all platforms building.
-Phases 1 (#97), 2 (#98), 3 (#99), 4 (#100) and 5 (#101) are merged.
+Phases 1 (#97), 2 (#98), 3 (#99), 4 (#100) and 5 (#101) are merged. Phase 6 is in
+review: the connection formats in #102 and the later PGNs in #103.
 
 NMEA 2000 messages are only stored in the data model. Signal K subscribers get their
 updates from the model, as with every other input; nothing is converted directly.
