@@ -224,6 +224,19 @@ void rejected_configurations() {
     config = connector("x", ConnectorTransport::Can, Nmea2000Format::Can);
     config.protocol.kind = ConnectorProtocol::Nmea0183;
     REQUIRE(error(config) == StartupError::InvalidConnectorProtocolConfig);
+    // Only a CAN interface can send, and only from a valid address.
+    config = connector("x", ConnectorTransport::Can, Nmea2000Format::Can);
+    config.transport.can.interface_name = "missing0";
+    config.access.allow_tx = true;
+    REQUIRE(error(config) == StartupError::None);
+    config.protocol.nmea2000.address = 252;
+    REQUIRE(error(config) == StartupError::InvalidConnectorProtocolConfig);
+    config.protocol.nmea2000.address = 251;
+    config.protocol.nmea2000.unique_number = n2k::MaxUniqueNumber + 1;
+    REQUIRE(error(config) == StartupError::InvalidConnectorProtocolConfig);
+    config.protocol.nmea2000.unique_number = n2k::MaxUniqueNumber;
+    config.access.allow_rx = false;
+    REQUIRE(error(config) == StartupError::InvalidConnectorProtocolConfig);
     // A device that is missing is an error only if it may not come later.
     config = connector("x", ConnectorTransport::Serial, Nmea2000Format::Actisense);
     config.reconnect.initial_delay_ms = 0;
@@ -360,7 +373,70 @@ bool can() {
         send(CAN_EFF_FLAG | 3u << 26 | 129029u << 8 | 20, data, 8);
     }
     REQUIRE(session.sends("can-20", "navigation.position"));
+
+    // Without allow_tx it stays silent, whatever it is asked for.
+    tN2kMsg who;
+    SetN2kPGN59904(who, 255, 60928);
+    send(CAN_EFF_FLAG | 6u << 26 | 59904u << 8 | 255u << 8 | 30, who.Data, 3);
+    REQUIRE(!session.app.transmit_nmea2000(battery) && session.app.nmea2000_address(0) == n2k::NoAddress);
+    session.wait([] { return false; }, 400);
+    can_frame frame{};
+    REQUIRE(::fcntl(sender.fd, F_SETFL, O_NONBLOCK) == 0);
+    REQUIRE(::read(sender.fd, &frame, sizeof(frame)) < 0);
     return true;
+}
+
+// The server as a device of the bus, next to one of the test.
+void can_sends() {
+    async_event_loop::LinuxCanStream stream;
+    REQUIRE(stream.open("vcan0"));
+    n2k::NodeConfig peer;
+    peer.address = 110; // the one that the server wants, too
+    peer.unique_number = 0;
+    n2k::Node node(peer, [](void* context, const n2k::CanFrame& frame) {
+        return static_cast<async_event_loop::LinuxCanStream*>(context)->write_frame(frame.id, frame.size, frame.data);
+    }, &stream);
+    n2k::FrameAssembler assembler;
+    std::vector<std::pair<uint32_t, uint8_t>> seen;
+    std::string product;
+    auto poll = [&] {
+        node.poll();
+        n2k::CanFrame frame;
+        while (stream.read_frame(frame.id, frame.size, frame.data) == async_event_loop::LinuxCanStream::Result::Frame) {
+            node.receive(frame);
+            assembler.feed(frame, [&](const n2k::Message& message) {
+                seen.emplace_back(message.pgn, message.source);
+                if (message.pgn == 126996) product.assign(reinterpret_cast<const char*>(message.data), message.size);
+            });
+        }
+    };
+    auto sees = [&](uint32_t pgn, uint8_t source) {
+        for (const auto& message : seen) if (message.first == pgn && message.second == source) return true;
+        return false;
+    };
+
+    ConnectorConfig bus = connector("can", ConnectorTransport::Can, Nmea2000Format::Can);
+    bus.transport.can.interface_name = "vcan0";
+    bus.access.allow_tx = true;
+    Session session(server(&bus, 1));
+    tN2kMsg battery, fix;
+    SetN2kPGN127508(battery, 1, 12.5, 3, 293.15, 1);
+    REQUIRE(!session.app.transmit_nmea2000(battery)); // it has no address yet
+    REQUIRE(session.wait([&] { poll(); return node.address() == 110 && session.app.nmea2000_address(0) == 111; }));
+
+    SetN2kGNSS(fix, 1, 20000, 43200, 60.125, 24.5, 12.5, N2kGNSSt_GPS, N2kGNSSm_GNSSfix, 9, 0.8);
+    REQUIRE(session.app.transmit_nmea2000(battery) && session.app.transmit_nmea2000(fix));
+    REQUIRE(session.wait([&] { poll(); return sees(127508, 111) && sees(129029, 111); }));
+    REQUIRE(!sees(127508, 110));
+    tN2kMsg who;
+    SetN2kPGN59904(who, 111, 126996);
+    REQUIRE(node.send(who) && session.wait([&] { poll(); return sees(126996, 111); }));
+    REQUIRE(product.find("signalk-mini") == 4);
+
+    // It still receives, and does not take its own messages for data.
+    REQUIRE(node.send(battery));
+    REQUIRE(session.sends("can-110", "electrical.batteries.1.voltage"));
+    REQUIRE(session.stream.find("can-111") == std::string::npos);
 }
 } // namespace
 
@@ -369,6 +445,7 @@ int main() {
     network();
     serial();
     const bool has_can = can();
+    if (has_can) can_sends();
     if (!has_can && std::getenv("SIGNALK_MINI_REQUIRE_VCAN")) {
         std::fprintf(stderr, "vcan0 is missing\n");
         return 1;

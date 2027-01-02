@@ -310,6 +310,8 @@ void print_connector_summary(const signalk_mini::ConnectorConfig& connector, siz
               << " transport=" << transport_to_string(connector.transport.kind);
     if (connector.protocol.kind == signalk_mini::ConnectorProtocol::Nmea2000)
         std::cout << " format=" << format_to_string(connector.protocol.nmea2000.format);
+    if (connector.protocol.kind == signalk_mini::ConnectorProtocol::Nmea2000 && connector.access.allow_tx)
+        std::cout << " address=" << static_cast<unsigned>(connector.protocol.nmea2000.address);
 
     switch (connector.transport.kind) {
     case signalk_mini::ConnectorTransport::Serial:

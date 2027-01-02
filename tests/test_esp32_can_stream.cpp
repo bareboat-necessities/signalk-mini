@@ -3,6 +3,7 @@
 
 // Esp32CanStream against a stand-in for the driver of the chip.
 
+#include <deque>
 #include <stdio.h>
 
 #include <async_event_loop_arduino/esp32_can_stream.hpp>
@@ -13,6 +14,7 @@ struct FakeNode {
     void* context;
     bool enabled;
     twai_frame_header_t header;
+    std::deque<const twai_frame_t*> sending;
 };
 
 static FakeNode* node = nullptr;
@@ -39,6 +41,11 @@ esp_err_t twai_node_delete(twai_node_handle_t n) {
     node = nullptr;
     return ESP_OK;
 }
+esp_err_t twai_node_transmit(twai_node_handle_t n, const twai_frame_t* frame, int timeout_ms) {
+    if (!n->enabled || n->config.flags.enable_listen_only || timeout_ms || n->sending.size() > n->config.tx_queue_depth) return -1;
+    n->sending.push_back(frame);
+    return ESP_OK;
+}
 esp_err_t twai_node_receive_from_isr(twai_node_handle_t n, twai_frame_t* frame) {
     frame->header = n->header;
     for (size_t i = 0; i < n->header.dlc && i < frame->buffer_len; ++i) frame->buffer[i] = static_cast<uint8_t>(i + 1);
@@ -60,7 +67,48 @@ static void arrive(uint32_t id, uint16_t size, bool extended = true, bool remote
     node->callbacks.on_rx_done(node, nullptr, node->context);
 }
 
+static void sent() {
+    const twai_tx_done_event_data_t event{true, node->sending.front()};
+    node->sending.pop_front();
+    node->callbacks.on_tx_done(node, &event, node->context);
+}
+
+static void sends() {
+    async_event_loop::Esp32CanStream stream;
+    const uint8_t data[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    check(!stream.write_frame(1, 8, data), "a closed stream sends nothing");
+    check(stream.open(6, 5, 250000) && !stream.write_frame(1, 8, data) && node->sending.empty(), "nor does one that only listens");
+
+    check(stream.open(6, 5, 250000, true) && !node->config.flags.enable_listen_only && node->config.fail_retry_cnt == -1, "opens to send");
+    check(!stream.write_frame(1, 9, data) && node->sending.empty(), "refuses a frame that is too long");
+    for (uint32_t i = 0; i < stream.SendQueueLength; ++i) {
+        uint8_t own[8] = {static_cast<uint8_t>(i)};
+        check(stream.write_frame(0x09F11200 + i, 3, own), "takes frames");
+    }
+    check(!stream.write_frame(1, 8, data), "until all places are in use");
+    for (uint32_t i = 0; i < stream.SendQueueLength; ++i) {
+        const twai_frame_t& frame = *node->sending.front();
+        check(frame.header.id == 0x09F11200 + i && frame.header.ide && !frame.header.rtr && frame.header.dlc == 3 && frame.buffer_len == 3 &&
+              frame.buffer[0] == i, "hands them over in order, with their own copy of the data");
+        sent();
+        check(stream.write_frame(7, 8, data), "a sent frame makes place for another");
+    }
+    arrive(0x09F11223, 3);
+    check(stream.readable(), "receives, too");
+
+    const twai_state_change_event_data_t warning{TWAI_ERROR_ACTIVE, TWAI_ERROR_WARNING}, off{TWAI_ERROR_PASSIVE, TWAI_ERROR_BUS_OFF};
+    node->callbacks.on_state_change(node, &warning, node->context);
+    check(!stream.bus_off(), "errors alone do not stop it");
+    node->callbacks.on_state_change(node, &off, node->context);
+    sent();
+    check(stream.bus_off() && !stream.write_frame(1, 8, data), "sends nothing once the controller left the bus");
+    check(stream.open(6, 5, 250000, true) && !stream.bus_off(), "opens again");
+    for (size_t i = 0; i < stream.SendQueueLength; ++i) check(stream.write_frame(1, 8, data), "with all places free");
+}
+
 int main() {
+    sends();
+    check(!node && open_queues == 0, "closes after sending");
     using Result = async_event_loop::Esp32CanStream::Result;
     uint32_t id = 0;
     uint8_t size = 0;

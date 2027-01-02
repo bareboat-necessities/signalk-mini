@@ -110,6 +110,12 @@ enum class Nmea2000Format : uint8_t {
 
 struct Nmea2000ProtocolConfig {
     Nmea2000Format format = Nmea2000Format::None;
+    // With allow_tx, this server is a device of its own on the bus. It takes
+    // another address if this one is in use.
+    uint8_t address = 110;
+    // Tells devices of one network apart, 1 to 2097151. With 0 it is made from
+    // the names of the vessel, the server and the connector.
+    uint32_t unique_number = 0;
 };
 
 struct ConnectorProtocolConfig {
@@ -211,7 +217,8 @@ inline ConnectorConfig make_default_nmea0183_udp_listener_connector() {
     return connector;
 }
 
-// An NMEA 2000 network on the CAN controller of an ESP32. It only listens.
+// An NMEA 2000 network on the CAN controller of an ESP32. It only listens,
+// unless access.allow_tx is set.
 inline ConnectorConfig make_nmea2000_can_connector(int8_t rx_pin, int8_t tx_pin, const char* label = "n2k") {
     ConnectorConfig connector;
     connector.enabled = true;

@@ -28,6 +28,7 @@
 #include "../third_party/nmea2000/N2kTypes.h"
 #include "../third_party/nmea2000/N2kMessages.h"
 #include "../third_party/nmea2000/NMEA2000.h"
+#include "../third_party/nmea2000/N2kGroupFunctionDefaultHandlers.h"
 
 #ifndef ARDUINO
 #pragma pop_macro("pgm_read_dword")

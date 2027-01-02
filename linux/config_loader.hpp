@@ -233,6 +233,9 @@ private:
         if (!nmea2000) nmea2000 = connector_setting;
         const char* value = nullptr;
         if (config_setting_lookup_string(nmea2000, "format", &value)) format = nmea2000_format_from_string(value);
+        int number = 0;
+        if (config_setting_lookup_int(nmea2000, "address", &number)) connector.protocol.nmea2000.address = number >= 0 && number <= 251 ? static_cast<uint8_t>(number) : 255;
+        read_u32(nmea2000, "unique_number", connector.protocol.nmea2000.unique_number);
         // What the gateways are delivered with.
         if (format == signalk_mini::Nmea2000Format::Actisense) connector.transport.serial.baud = 115200;
         if (format == signalk_mini::Nmea2000Format::YdRaw) connector.transport.serial.baud = 38400;

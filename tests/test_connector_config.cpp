@@ -25,7 +25,7 @@ static std::string write_config() {
         "   reconnect={enabled=true;initial_delay_ms=25;maximum_delay_ms=200;}; },\n"
         " { enabled=false; label=\"gpsd\"; protocol=\"gpsd\"; transport=\"tcp_client\";\n"
         "   tcp_client={host=\"127.0.0.1\";port=2947;}; gpsd={device=\"/dev/ttyACM0\";include_sky=false;include_gst=true;}; },\n"
-        " { enabled=true; label=\"can\"; protocol=\"nmea2000\"; transport=\"can\"; can={interface=\"vcan1\";}; nmea2000={format=\"can\";}; },\n"
+        " { enabled=true; label=\"can\"; protocol=\"nmea2000\"; transport=\"can\"; can={interface=\"vcan1\";}; access={allow_tx=true;}; nmea2000={format=\"can\"; address=35; unique_number=1234;}; },\n"
         " { enabled=true; label=\"ngt\"; protocol=\"nmea2000\"; transport=\"serial\"; serial={device=\"/dev/a\";}; nmea2000={format=\"actisense\";}; },\n"
         " { enabled=true; label=\"ydnu\"; protocol=\"nmea2000\"; transport=\"serial\"; serial={device=\"/dev/b\";}; nmea2000={format=\"ydraw\";}; },\n"
         " { enabled=true; label=\"w2k\"; protocol=\"nmea2000\"; transport=\"udp\"; udp={listen_port=2002;}; nmea2000={format=\"n2k_ascii\";}; }\n"
@@ -72,6 +72,8 @@ int main() {
         REQUIRE(n2k[i].protocol.nmea2000.format == formats[i] && n2k[i].transport.kind == transports[i]);
     }
     REQUIRE(std::string(n2k[0].transport.can.interface_name) == "vcan1");
+    REQUIRE(n2k[0].access.allow_tx && n2k[0].protocol.nmea2000.address == 35 && n2k[0].protocol.nmea2000.unique_number == 1234);
+    REQUIRE(!n2k[1].access.allow_tx && n2k[1].protocol.nmea2000.address == 110 && n2k[1].protocol.nmea2000.unique_number == 0);
     REQUIRE(n2k[1].transport.serial.baud == 115200 && n2k[2].transport.serial.baud == 38400);
     REQUIRE(n2k[3].transport.udp.listen_port == 2002);
     return 0;

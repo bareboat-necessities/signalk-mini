@@ -19,7 +19,7 @@
 namespace async_event_loop {
 
 // Receives the frames with 29-bit identifiers from a SocketCAN interface. The
-// interface must be configured and up; write() does not send anything.
+// interface must be configured and up. Only write_frame() sends.
 class LinuxCanStream final : public IByteStream {
 public:
     enum class Result : uint8_t {
@@ -70,6 +70,17 @@ public:
         size = frame.can_dlc;
         memcpy(data, frame.data, sizeof(data));
         return Result::Frame;
+    }
+
+    // Sends a frame with a 29-bit identifier. Returns false if that is not
+    // possible now: the queue of the interface is full, or it is down.
+    bool write_frame(uint32_t id, uint8_t size, const uint8_t (&data)[8]) {
+        if (fd_ < 0 || size > 8) return false;
+        can_frame frame{};
+        frame.can_id = (id & CAN_EFF_MASK) | CAN_EFF_FLAG;
+        frame.can_dlc = size;
+        memcpy(frame.data, data, size);
+        return ::write(fd_, &frame, sizeof(frame)) == static_cast<ssize_t>(sizeof(frame));
     }
 
     int read(uint8_t* dst, size_t max_len) override {

@@ -216,7 +216,7 @@ The optional `device` filter keeps one connector mapped to one logical GPS sourc
 
 ## NMEA 2000 connectors
 
-NMEA 2000 input is available on Linux, Windows and [ESP32](#nmea-2000-on-esp32) with `protocol = "nmea2000"`. It only listens: it never sends to the bus and does not claim an address. `nmea2000.format` says what the connection carries:
+NMEA 2000 input is available on Linux, Windows and [ESP32](#nmea-2000-on-esp32) with `protocol = "nmea2000"`. By default it only listens: it sends nothing to the bus and does not claim an address. See [below](#sending-to-nmea-2000) for sending. `nmea2000.format` says what the connection carries:
 
 | `format` | Typical device | `transport` |
 |---|---|---|
@@ -250,6 +250,39 @@ Set up the CAN interface before the server uses it, with `ip link set can0 up ty
 Every device on the bus is a source of its own: the label `n2k-35` stands for the device at address 35 of connector `n2k`. When a device gives up its address, or the connection is lost, its values go away.
 
 A serial or CAN device that is missing at start, or unplugged later, is opened again as soon as it returns, with the delays of the `reconnect` block. An NGT-1 is told to pass on all messages, and a YDNU-02 to use RAW mode. Batteries, engines, tanks and similar devices are published by instance, such as `electrical.batteries.0.voltage`.
+
+### Sending to NMEA 2000
+
+A `can` connector with `allow_tx = true` makes the server a device of its own on the bus. It claims an address, tells other devices who it is when they ask, and sends a heartbeat every minute. It does not send Signal K values by itself: a program that contains the server decides what to send. Sending through gateways (`serial`, `tcp_client`, `udp`) is not available; `allow_tx` is an error there.
+
+```text
+access: {
+  allow_rx = true;
+  allow_tx = true;
+};
+
+nmea2000: {
+  format = "can";
+  address = 110;       # wanted address, 0 to 251
+  unique_number = 0;   # 1 to 2097151, or 0 for one made from the names
+};
+```
+
+If another device has the address, the server takes the next free one. Two devices on one bus must not have the same `unique_number`. With 0 it is made from `identity.self`, the server name and the connector label, so give two servers on one bus different labels or numbers.
+
+`transmit_nmea2000()` sends a message. The `SetN2k...()` functions of the [NMEA2000 library](https://github.com/ttlappalainen/NMEA2000), which is included, fill it:
+
+```cpp
+#include <n2k/library.hpp>
+
+tN2kMsg message;
+SetN2kPGN127508(message, /*instance*/ 1, /*volts*/ 12.6, /*amperes*/ 3.2, /*kelvin*/ 293.15);
+if (!app.transmit_nmea2000(message)) { /* not sent */ }
+```
+
+It returns false, and sends nothing, without `allow_tx`, in the first half second until the address is claimed, and while too many earlier messages still wait for the bus. `app.nmea2000_address(connector)` is the current address, or `n2k::NoAddress`. Messages that the bus does not take within a second are dropped, so that old values do not arrive later.
+
+Other devices may act on what you send. The server identifies itself with manufacturer code 2046, which belongs to no manufacturer, and is not certified by NMEA. Try it on a bench before you use it on a boat, and do not rely on it for steering or other safety functions.
 
 ## Signal K typed-model projection
 
@@ -423,10 +456,11 @@ config.connectors = connectors;
 config.connector_count = 1;
 ```
 
-- The controller is in listen-only mode: it sends nothing, not even the acknowledge bit. A frame that no other device acknowledges is not received, so a test on the bench needs at least two other devices on the bus.
+- The controller is in listen-only mode unless the connector has `access.allow_tx = true`: it sends nothing, not even the acknowledge bit. A frame that no other device acknowledges is not received, so a test on the bench needs at least two other devices on the bus.
 - An NMEA 2000 network has its own terminators. Do not add one at the transceiver.
 - 256 frames are buffered, about 140 ms of a full bus, while the sketch does other work. `app.nmea2000_message_count()` counts messages, and `app.nmea2000_error_count()` frames that came when this buffer was full.
 - The gateway formats work over `tcp_client`. `udp` and `serial` are not available for NMEA 2000 on ESP32.
+- To [send](#sending-to-nmea-2000), copy the connector, set `access.allow_tx = true` in the copy and call `app.transmit_nmea2000(message)`. After too many errors the controller leaves the bus, and the connector opens it again with the delays of its `reconnect` settings.
 - A model on ESP32 holds 2 engines, 4 batteries and 6 tanks.
 
 ### Other connectors
