@@ -28,6 +28,7 @@
 #include "ubx_input.hpp"
 #include "udp_listener_stream.hpp"
 #include "nmea2000_input.hpp"
+#include "tunneled_nmea2000_input.hpp"
 #include <n2k/node.hpp>
 #include <n2k/receiver.hpp>
 #if !defined(ARDUINO)
@@ -189,8 +190,9 @@ public:
 #endif
 
     template<typename Fn>
-    void for_each_nmea2000_receiver(Fn&& fn) const {
-        for (const auto& slot : connector_slots_) if (slot && slot->nmea2000_receiver) fn(*slot->nmea2000_receiver);
+    void for_each_nmea2000_counters(Fn&& fn) const {
+        for (const auto& slot : connector_slots_) if (slot && slot->nmea2000_receiver) fn(slot->nmea2000_receiver->counters());
+        fn(tunneled_.counters());
     }
 
     // Whether a serial or CAN connector waits for its device to appear.
@@ -223,14 +225,14 @@ private:
         }
         void on_line(async_event_loop::ITcpConnection& connection, async_event_loop::LineView line) override {
             if (!connections.allow_rx(connection)) return;
-            char text[160];
+            char text[n2k::LineReader::MaxLineSize + 1];
             async_event_loop::line_to_cstr(line, text);
             owner.handle_connector_nmea_line(index, text, connections.session(connection));
         }
         void on_close(async_event_loop::ITcpConnection& connection) override {
             const auto peer = connections.session(connection);
             if (peer && connections.remove(connection))
-                owner.nmea_.disconnect(static_cast<SourceId>(FirstConnectorSourceId + index), peer, owner.loop_.clock().micros());
+                owner.disconnect_nmea0183({static_cast<SourceId>(FirstConnectorSourceId + index), peer});
         }
         void on_error(async_event_loop::ITcpConnection& connection, int) override {
             on_close(connection);
@@ -278,14 +280,7 @@ private:
         }
         void on_data(async_event_loop::ITcpConnection& connection) override {
             if (!owner.connector_allow_rx(index)) return;
-            const ConnectorProtocol protocol = owner.connector_protocol(index);
-            if (protocol == ConnectorProtocol::SeaTalk1 || protocol == ConnectorProtocol::Ubx || protocol == ConnectorProtocol::Gpsd ||
-                protocol == ConnectorProtocol::Nmea2000) {
-                owner.handle_connector_stream_bytes(index, connection);
-                return;
-            }
-            char text[160];
-            while (connection.read_line(text, sizeof(text))) owner.handle_connector_nmea_line(index, text);
+            owner.handle_connector_stream_bytes(index, connection);
         }
         void on_close(async_event_loop::ITcpConnection&) override {
             owner.on_connector_tcp_disconnected(index);
@@ -310,9 +305,6 @@ private:
 #else
               serial_stream(),
 #endif
-              serial_reader(serial_stream, async_event_loop::LineProtocolOptions{}, [this](async_event_loop::LineView line) {
-                  owner.handle_connector_serial_line(index, line);
-              }),
               seatalk_input(owner_ref.store_),
               tcp_server_handler(owner_ref, connector_index),
               tcp_raw_server_handler(owner_ref, connector_index),
@@ -330,7 +322,7 @@ private:
         async_event_loop::NativeTcpServer tcp_server;
         async_event_loop::NativeTcpClient tcp_client;
         async_event_loop::NativeSerialStream serial_stream;
-        async_event_loop::LineProtocolReader<192> serial_reader;
+        n2k::LineReader nmea0183_lines; // from a serial port or TCP client
         UdpListenerStream udp_listener;
         SeaTalkInput<Real> seatalk_input;
         std::unique_ptr<UbxInput<Real>> ubx_input;
@@ -348,7 +340,7 @@ private:
         ConnectorTcpServerHandler tcp_server_handler;
         ConnectorTcpRawServerHandler tcp_raw_server_handler;
         ConnectorTcpClientHandler tcp_client_handler;
-        async_event_loop::TcpLineServerHandler<192, MaxConnectionsPerConnector> tcp_line_handler;
+        async_event_loop::TcpLineServerHandler<n2k::LineReader::MaxLineSize, MaxConnectionsPerConnector> tcp_line_handler;
         async_event_loop::EventHandle serial_event{};
         async_event_loop::EventHandle udp_event{};
         async_event_loop::EventHandle reconnect_event{};
@@ -367,7 +359,7 @@ private:
         switch (slot.config.transport.kind) {
         case ConnectorTransport::TcpClient: return connect_tcp_client(slot);
         case ConnectorTransport::TcpServer: return listen_tcp(slot.tcp_server, slot.tcp_line_handler, slot.config.transport.tcp_server.host, slot.config.transport.tcp_server.port);
-        case ConnectorTransport::Serial: return start_nmea0183_serial_connector(slot);
+        case ConnectorTransport::Serial: return start_raw_serial_connector(slot);
         case ConnectorTransport::Udp: return start_udp_listener(slot);
         default: return false;
         }
@@ -403,6 +395,7 @@ private:
         case Nmea2000Format::Actisense: return n2k::Format::Actisense;
         case Nmea2000Format::YdRaw: return n2k::Format::YdRaw;
         case Nmea2000Format::N2kAscii: return n2k::Format::N2kAscii;
+        case Nmea2000Format::Ikonvert: return n2k::Format::Ikonvert;
         default: return n2k::Format::Can;
         }
     }
@@ -524,8 +517,24 @@ private:
         slot.nmea2000_input->disconnect(static_cast<SourceId>(FirstConnectorSourceId + slot.index), loop_.clock().micros());
     }
 
+    void disconnect_nmea0183(ReceiverId sender) {
+        const uint64_t now = loop_.clock().micros();
+        nmea_.disconnect(sender.source, sender.peer, now);
+        tunneled_.disconnect(sender, now);
+    }
+
+    // An iKonvert waits for this command after it starts or restarts.
+    void start_ikonvert(ConnectorRuntimeSlot& slot) {
+        if (slot.config.transport.kind == ConnectorTransport::TcpClient)
+            write_all(slot.tcp_client.connection(), n2k::IkonvertStart, sizeof(n2k::IkonvertStart));
 #if !defined(ARDUINO)
-    // Tells a USB gateway to pass everything on. This sends nothing to the bus.
+        if (slot.config.transport.kind == ConnectorTransport::Serial)
+            write_all(slot.serial_stream, n2k::IkonvertStart, sizeof(n2k::IkonvertStart));
+#endif
+    }
+
+#if !defined(ARDUINO)
+    // Tells a USB gateway to pass everything on.
     void set_up_gateway(ConnectorRuntimeSlot& slot) {
         slot.seconds_open = 0;
         slot.messages_at_open = slot.nmea2000_receiver->counters().messages;
@@ -533,6 +542,8 @@ private:
             write_all(slot.serial_stream, n2k::ActisenseReceiveAll, sizeof(n2k::ActisenseReceiveAll));
         else if (slot.nmea2000_receiver->format() == n2k::Format::YdRaw)
             write_all(slot.serial_stream, n2k::YachtDevicesRawMode, sizeof(n2k::YachtDevicesRawMode));
+        else if (slot.nmea2000_receiver->format() == n2k::Format::Ikonvert)
+            start_ikonvert(slot);
     }
 
     void watch_nmea2000_serial(size_t index) {
@@ -589,6 +600,7 @@ private:
         if (slot.gpsd_input) slot.gpsd_input->on_disconnected(loop_.clock().micros());
 #endif
         if (slot.nmea2000_receiver) slot.nmea2000_receiver->reset();
+        slot.nmea0183_lines.reset();
         slot.seatalk_input.reset_stream();
     }
 
@@ -614,7 +626,7 @@ private:
     }
 
     void on_connector_tcp_disconnected(size_t index) {
-        nmea_.disconnect(static_cast<SourceId>(FirstConnectorSourceId + index), 0, loop_.clock().micros());
+        disconnect_nmea0183(static_cast<SourceId>(FirstConnectorSourceId + index));
         ConnectorRuntimeSlot& slot = connector_slot(index);
 #if !defined(ARDUINO)
         if (slot.gpsd_input) slot.gpsd_input->on_disconnected(loop_.clock().micros());
@@ -647,20 +659,6 @@ private:
         return true;
     }
 
-    bool start_nmea0183_serial_connector(ConnectorRuntimeSlot& slot) {
-#if defined(ARDUINO)
-        Serial.begin(slot.config.transport.serial.baud);
-#else
-        if (!slot.serial_stream.open(slot.config.transport.serial.device, slot.config.transport.serial.baud)) return false;
-#endif
-        if (!slot.connection_flags.allow_rx) return true;
-        const size_t connector_index = slot.index;
-        slot.serial_event = loop_.on_bytes_ready(slot.serial_stream, [this, connector_index]() {
-            connector_slot(connector_index).serial_reader.poll(loop_.clock().micros());
-        });
-        return static_cast<bool>(slot.serial_event);
-    }
-
     bool start_raw_serial_connector(ConnectorRuntimeSlot& slot) {
 #if defined(ARDUINO)
         Serial.begin(slot.config.transport.serial.baud);
@@ -686,14 +684,6 @@ private:
         return static_cast<bool>(slot.udp_event);
     }
 
-    void handle_connector_serial_line(size_t index, async_event_loop::LineView line) {
-        ConnectorRuntimeSlot& slot = connector_slot(index);
-        if (!slot.connection_flags.allow_rx) return;
-        char text[160];
-        async_event_loop::line_to_cstr(line, text);
-        handle_connector_nmea_line(index, text);
-    }
-
     void handle_connector_serial_bytes(size_t index) {
         ConnectorRuntimeSlot& slot = connector_slot(index);
         if (!slot.connection_flags.allow_rx) return;
@@ -709,7 +699,9 @@ private:
         while (stream.readable()) {
             const int n = stream.read(buf, sizeof(buf));
             if (n <= 0) break;
-            if (slot.config.protocol.kind == ConnectorProtocol::SeaTalk1) {
+            if (slot.config.protocol.kind == ConnectorProtocol::Nmea0183) {
+                slot.nmea0183_lines.feed(buf, static_cast<size_t>(n), [&](const char* text, size_t) { handle_connector_nmea_line(index, text, peer); });
+            } else if (slot.config.protocol.kind == ConnectorProtocol::SeaTalk1) {
                 if (slot.seatalk_input.feed_octets(buf, static_cast<size_t>(n), source_id, loop_.clock().micros(), source)) changed = true;
             } else if (slot.config.protocol.kind == ConnectorProtocol::Ubx) {
                 if (slot.ubx_input && slot.ubx_input->feed_octets(buf, static_cast<size_t>(n), source_id, loop_.clock().micros(), source)) changed = true;
@@ -719,6 +711,7 @@ private:
 #endif
             } else if (slot.nmea2000_receiver) {
                 slot.nmea2000_receiver->bytes(buf, static_cast<size_t>(n), [&](const n2k::Message& message) { handle_nmea2000_message(slot, message); });
+                if (slot.nmea2000_receiver->take_off_bus()) start_ikonvert(slot);
             }
         }
         if (changed) listener_.on_connector_model_changed();
@@ -749,7 +742,7 @@ private:
             if (!udp_senders_.touch(receiver, now, publishing > selection ? publishing : selection, [&](ReceiverId old) {
                     auto& retired = connector_slot(old.source - FirstConnectorSourceId);
                     if (retired.ubx_input) retired.ubx_input->disconnect(old);
-                    nmea_.disconnect(old.source, old.peer, now);
+                    disconnect_nmea0183(old);
                 })) {
                 store_.source_overflow();
                 continue;
@@ -778,6 +771,10 @@ private:
     void handle_connector_nmea_line(size_t index, const char* text, uint64_t peer = 0) {
         const ConnectorRuntimeSlot& slot = connector_slot(index);
         const SourceId source_id = static_cast<SourceId>(FirstConnectorSourceId + index);
+        if (const char* sentence = TunneledNmea2000Input<Real>::find(text)) {
+            if (tunneled_.feed(sentence, {source_id, peer}, loop_.clock().micros(), slot.nmea0183_validate_checksum)) listener_.on_connector_model_changed();
+            return;
+        }
         if (nmea_.feed_line(text, source_id, loop_.clock().micros(), slot.nmea0183_validate_checksum, connector_sensor_source(index), peer)) listener_.on_connector_model_changed();
     }
 
@@ -815,6 +812,7 @@ private:
     ModelStore<Real>& store_;
     Nmea0183Input<Real>& nmea_;
     IConnectorModelListener& listener_;
+    TunneledNmea2000Input<Real> tunneled_{store_};
     UdpSenders udp_senders_;
     std::vector<std::unique_ptr<ConnectorRuntimeSlot>> connector_slots_;
 };

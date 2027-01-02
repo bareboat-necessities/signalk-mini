@@ -224,6 +224,8 @@ NMEA 2000 input is available on Linux, Windows and [ESP32](#nmea-2000-on-esp32) 
 | `actisense` | Actisense NGT-1, W2K-1 in its binary mode | `serial` (115200 baud), `tcp_client`, `udp` |
 | `ydraw` | Yacht Devices YDNU-02, or YDEN-02 and YDWG-02 in RAW mode | `serial` (38400 baud), `tcp_client`, `udp` |
 | `n2k_ascii` | Actisense W2K-1 in N2K ASCII mode | `tcp_client`, `udp`, `serial` (115200 baud) |
+| `ikonvert` | Digital Yacht iKonvert in RAW mode | `serial` (230400 baud), `tcp_client`, `udp` |
+| `navlink2` | Digital Yacht NavLink2 in RAW mode; the same format as `ikonvert` | `tcp_client`, `udp` |
 
 ```text
 enabled = true;
@@ -249,7 +251,13 @@ Set up the CAN interface before the server uses it, with `ip link set can0 up ty
 
 Every device on the bus is a source of its own: the label `n2k-35` stands for the device at address 35 of connector `n2k`. When a device gives up its address, or the connection is lost, its values go away.
 
-A serial or CAN device that is missing at start, or unplugged later, is opened again as soon as it returns, with the delays of the `reconnect` block. An NGT-1 is told to pass on all messages, and a YDNU-02 to use RAW mode. Batteries, engines, tanks and similar devices are published by instance, such as `electrical.batteries.0.voltage`.
+A serial or CAN device that is missing at start, or unplugged later, is opened again as soon as it returns, with the delays of the `reconnect` block. An NGT-1 is told to pass on all messages, and a YDNU-02 to use RAW mode. An iKonvert or NavLink2 that is not on the bus is told to go there (`$PDGY,N2NET_INIT,ALL`); it then claims an address of its own, as the other gateways do without being told. Over `udp` the server sends it nothing. Batteries, engines, tanks and similar devices are published by instance, such as `electrical.batteries.0.voltage`.
+
+### NMEA 2000 in NMEA 0183 sentences
+
+Some gateways and multiplexers put NMEA 2000 messages between their NMEA 0183 sentences. An `nmea0183` connector reads them from `$PCDIN` (a complete message) and `$MXPGN` (one CAN frame) on all its transports, without any setting. The devices are sources of their own here, too: `mux-n2k-35` is the one at address 35 behind connector `mux`, and `mux-2-n2k-35` if sender 2 of a connector with several senders reports it.
+
+`$MXPGN` is read with the last byte of the frame first, as ShipModul MiniPlex writes it. Actisense gateways do the same from firmware 3.121; update older ones, or use another format, because their `$MXPGN` data would give wrong values.
 
 Besides navigation, engines, electrical systems, tanks, environment and AIS, these messages are understood:
 
@@ -467,7 +475,7 @@ config.connector_count = 1;
 
 - The controller is in listen-only mode unless the connector has `access.allow_tx = true`: it sends nothing, not even the acknowledge bit. A frame that no other device acknowledges is not received, so a test on the bench needs at least two other devices on the bus.
 - An NMEA 2000 network has its own terminators. Do not add one at the transceiver.
-- 256 frames are buffered, about 140 ms of a full bus, while the sketch does other work. `app.nmea2000_message_count()` counts messages, and `app.nmea2000_error_count()` frames that came when this buffer was full.
+- 256 frames are buffered, about 140 ms of a full bus, while the sketch does other work. `app.nmea2000_message_count()` counts messages, and `app.nmea2000_error_count()` frames that came when this buffer was full. Both also count `$PCDIN` and `$MXPGN`.
 - The gateway formats work over `tcp_client`. `udp` and `serial` are not available for NMEA 2000 on ESP32.
 - To [send](#sending-to-nmea-2000), copy the connector, set `access.allow_tx = true` in the copy and call `app.transmit_nmea2000(message)`. After too many errors the controller leaves the bus, and the connector opens it again with the delays of its `reconnect` settings.
 - A model on ESP32 holds 2 engines, 4 batteries and 6 tanks.
