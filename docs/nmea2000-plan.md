@@ -205,11 +205,13 @@ skips a position that another device's message replaced before it was sent.
 ## Phases
 
 Each phase is one or more pull requests and leaves all platforms building.
-Phases 1 (#97), 2 (#98), 3 (#99) and 4 (#100) are merged. Phase 5 is in #101.
+Phases 1 (#97), 2 (#98), 3 (#99), 4 (#100) and 5 (#101) are merged.
+
+NMEA 2000 messages are only stored in the data model. Signal K subscribers get their
+updates from the model, as with every other input; nothing is converted directly.
 
 Phase 5 sends through CAN interfaces only. A program decides what to send; the
-server does not turn Signal K values into PGNs. Sending through gateways and such a
-conversion, with protection against loops, are open.
+server does not turn Signal K values into PGNs. Sending through gateways is open.
 
 Phase 4 uses our own stream over the `esp_twai_onchip.h` driver of ESP-IDF. The
 firmware grew by 62 KB, to 62% of flash on ESP32-S3 and 75% on AtomS3R, so there
