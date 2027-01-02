@@ -206,8 +206,9 @@ skips a position that another device's message replaced before it was sent.
 ## Phases
 
 Each phase is one or more pull requests and leaves all platforms building.
-Phases 1 (#97), 2 (#98), 3 (#99), 4 (#100) and 5 (#101) are merged. Phase 6 is in
-review: the connection formats in #102 and the later PGNs in #103.
+All are merged: phases 1 (#97), 2 (#98), 3 (#99), 4 (#100), 5 (#101) and 6 (the
+connection formats in #102, the later PGNs in #103). Tests with real devices are
+still to do.
 
 NMEA 2000 messages are only stored in the data model. Signal K subscribers get their
 updates from the model, as with every other input; nothing is converted directly.
