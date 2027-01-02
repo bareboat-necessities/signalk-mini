@@ -32,10 +32,11 @@ struct Decoded {
     Record records[2] = {};   // one message never touches more
     uint8_t record_count = 0;
     bool arrival = false;     // the waypoint arrival flags
-    bool route_name = false;
+    bool route_name = false;  // these three may have become empty
     bool from_waypoint = false;
     bool to_waypoint = false;
     bool pilot_state = false;
+    bool alert_ended = false; // the record is an alert of another device
     bool dsc = false;
     bool sky = false;
     bool ais_target = false;
@@ -458,20 +459,22 @@ private:
         uint32_t count = 0;
         c.in.integer(16, 16, count);
         size_t at = 9;
-        if (c.in.variable_text(at, route.active.name, sizeof(route.active.name))) {
-            stamp(c, route.active);
-            c.result.route_name = true;
-        }
-        if (!skip_text(c, at)) return;
+        auto read = [&](auto& out, bool& changed) {
+            char name[sizeof(out)];
+            if (!c.in.variable_text(at, name, sizeof(name))) name[0] = '\0';
+            if (!skip_text(c, at)) return false;
+            changed = name[0] || out[0]; // an empty name only says something if there was one
+            copy(out, name);
+            return true;
+        };
+        if (!read(route.active.name, c.result.route_name)) return;
+        stamp(c, route.active);
         ++at;
         for (uint32_t i = 0; i < count && i < 2; ++i) {
-            char name[sizeof(route.waypoint.to_waypoint_id)];
             at += 2;
-            if (!c.in.variable_text(at, name, sizeof(name))) name[0] = '\0';
-            if (!skip_text(c, at)) return;
+            if (!(i == 0 ? read(route.waypoint.from_waypoint_id, c.result.from_waypoint)
+                         : read(route.waypoint.to_waypoint_id, c.result.to_waypoint))) return;
             at += 8;
-            copy(i == 0 ? route.waypoint.from_waypoint_id : route.waypoint.to_waypoint_id, name);
-            (i == 0 ? c.result.from_waypoint : c.result.to_waypoint) = true;
             stamp(c, route.waypoint);
         }
     }
@@ -856,7 +859,14 @@ private:
         if (!c.in.raw(216, 8, state) || state >= 0xfd) return; // it does not say
         c.in.raw(104, 16, cause);
         const bool active = state > 1; // 0 is disabled, 1 is normal
-        auto* alert = ship_data_model::touch_device_alert(c.model.notifications.device_alerts, key, active, c.now);
+        ship_data_model::DeviceAlertData* silent = nullptr;
+        auto* alert = ship_data_model::touch_device_alert(c.model.notifications.device_alerts, key, active, c.now, &silent);
+        if (silent) {
+            auto report = silent->report.value;
+            report.state = State::normal;
+            set_alert(c, *silent, report);
+            c.result.alert_ended = true;
+        }
         if (!alert) return;
         auto report = alert->report.value;
         // One of two tanks that is fine again does not end the alert of the other.
@@ -892,7 +902,8 @@ private:
     static void dsc_call(Context& c) {
         auto& call = c.model.comm.dsc.latest_call;
         uint32_t format;
-        if (!c.in.integer(0, 8, format)) return;
+        // A call that is cut short must not take the place of a real one.
+        if (!c.in.integer(0, 8, format) || c.in.size() < 21) return;
         call = {};
         stamp(c, call);
         call.first_seen_us = c.now;

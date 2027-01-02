@@ -520,8 +520,17 @@ public:
         case ModelField::WindTrueAngleDeg: return EnvironmentWindAngleTrueWater;
         case ModelField::WindTrueSpeedKn: return EnvironmentWindSpeedTrue;
         case ModelField::ImuRateOfTurnDegS: return NavigationRateOfTurn;
+        case ModelField::RouteActiveName: return NavigationCourseGreatCircleActiveRouteName;
+        case ModelField::RouteWaypointFromId: return NavigationCourseGreatCirclePreviousPointId;
+        case ModelField::RouteWaypointToId: return NavigationCourseGreatCircleNextPointId;
         default: return nullptr;
         }
+    }
+
+    // `id` says that there is no value any more; clients get null. Only for the
+    // fields with an instrument_path().
+    void mark_withdrawn(ModelField field, ReceiverId id, uint64_t now) {
+        if (!remote(id.source) && instrument_path(field)) unavailable(field, id, now);
     }
 
     void mark_changed(ModelField field, ReceiverId id, uint64_t now_us, bool standalone = false) {

@@ -63,16 +63,24 @@ public:
             store_.mark_gnss_details(gnss_before, id, now);
         }
         before.for_each_changed(Revisions(model), [&](ModelField field) { mark(field, id, now); });
-        for (uint8_t i = 0; i < decoded.record_count; ++i)
-            store_.mark_instance(instance_field(decoded.records[i].table), decoded.records[i].slot, id, now);
+        for (uint8_t i = 0; i < decoded.record_count; ++i) {
+            const size_t slot = decoded.records[i].slot;
+            const ReceiverId owner = decoded.alert_ended ? store_.instance_receiver(model.notifications.device_alerts.records[slot].report.origin) : id;
+            store_.mark_instance(instance_field(decoded.records[i].table), slot, owner, now);
+        }
         if (decoded.sky) store_.mark_sky(id, now);
         if (decoded.arrival) {
             store_.mark_changed(ModelField::RouteWaypointArrivalCircleEntered, id, now);
             store_.mark_changed(ModelField::RouteWaypointPerpendicularPassed, id, now);
         }
-        if (decoded.route_name) store_.mark_changed(ModelField::RouteActiveName, id, now);
-        if (decoded.from_waypoint) store_.mark_changed(ModelField::RouteWaypointFromId, id, now);
-        if (decoded.to_waypoint) store_.mark_changed(ModelField::RouteWaypointToId, id, now);
+        auto name = [&](bool changed, ModelField field, const char* text) {
+            if (!changed) return;
+            if (text[0]) store_.mark_changed(field, id, now);
+            else store_.mark_withdrawn(field, id, now);
+        };
+        name(decoded.route_name, ModelField::RouteActiveName, model.route.active.name);
+        name(decoded.from_waypoint, ModelField::RouteWaypointFromId, model.route.waypoint.from_waypoint_id);
+        name(decoded.to_waypoint, ModelField::RouteWaypointToId, model.route.waypoint.to_waypoint_id);
         if (decoded.pilot_state) {
             store_.mark_changed(ModelField::AutopilotMode, id, now);
             store_.mark_changed(ModelField::AutopilotEnabled, id, now);

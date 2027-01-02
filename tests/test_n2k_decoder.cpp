@@ -373,6 +373,10 @@ void route() {
     REQUIRE(r.waypoint.to_waypoint_id[0] == '\0'); // it has no name
     REQUIRE((bus.changes() == std::vector<ModelField>{ModelField::RouteActiveName, ModelField::RouteWaypointFromId, ModelField::RouteWaypointToId}));
     for (size_t size = 0; size < whole.size(); ++size) REQUIRE(bus.raw(129285, {whole.begin(), whole.begin() + static_cast<long>(size)}));
+    REQUIRE(std::string(r.active.name) == "Home");
+    SetN2kPGN129285(bus.msg, 0, 1, 3, N2kdir_forward, "", N2kDD002_No);
+    bus.send();
+    REQUIRE(r.active.name[0] == '\0');
 }
 
 // A course to steer, and the messages of Raymarine and Simrad pilots.
@@ -546,9 +550,18 @@ void alerts() {
     }
     for (uint16_t id = 0; id < DeviceAlertCapacity; ++id)
         REQUIRE(table.find(0, {AlertSeverity::emergency, AlertCategory::navigational, 5, static_cast<uint16_t>(2000 + id)}));
-    bus.now += 61000000; // nobody repeats these any more
-    REQUIRE(bus.raw(126983, alert_message(0x05, 3000, 2)));
-    REQUIRE(table.find(0, {AlertSeverity::warning, AlertCategory::navigational, 5, 3000}));
+    // Nobody repeats these any more. One is ended, and once that is published
+    // there is room.
+    bus.now += 61000000;
+    const DeviceAlertKey late{AlertSeverity::warning, AlertCategory::navigational, 5, 3000};
+    auto ended = [&] { size_t n = 0; for (auto& r : table.records) n += r.report.value.state == AlertState::normal; return n; };
+    bus.changes();
+    for (int i = 0; i < 2; ++i) {
+        REQUIRE(bus.raw(126983, alert_message(0x05, 3000, 2)) && !table.find(0, late) && ended() == 1);
+    }
+    REQUIRE((bus.changes() == std::vector<ModelField>{ModelField::DeviceAlerts}));
+    for (auto& record : table.records) record.report.pending = false;
+    REQUIRE(bus.raw(126983, alert_message(0x05, 3000, 2)) && table.find(0, late) && ended() == 0);
 }
 
 std::vector<uint8_t> dsc_message(uint8_t category, uint8_t nature, uint8_t end, double lat = 36.5) {
@@ -596,7 +609,10 @@ void dsc() {
     REQUIRE(comm.call_count.value == 5 && comm.distress_count.value == 2);
     VALUE(distress.latitude_deg, 36.75, 1e-7);
     const auto whole = dsc_message(112, 105, 127);
-    for (size_t size = 0; size < whole.size(); ++size) REQUIRE(bus.raw(129808, {whole.begin(), whole.begin() + static_cast<long>(size)}));
+    for (size_t size = 0; size < whole.size(); ++size) {
+        REQUIRE(bus.raw(129808, {whole.begin(), whole.begin() + static_cast<long>(size)}));
+        if (size < 21) REQUIRE(comm.call_count.value == 5 && std::string(distress.sender_mmsi) == "338040079");
+    }
 }
 
 void engines() {

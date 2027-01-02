@@ -56,19 +56,29 @@ struct DeviceAlertData : InstanceRecord<DeviceAlertKey> {
 using DeviceAlertTable = InstanceTable<DeviceAlertData, DeviceAlertCapacity>;
 
 // Finds or creates the record of an alert. An active alert may take the place
-// of one that is not active, or that was last heard of a minute ago. Returns
-// nullptr when there is no room.
-inline DeviceAlertData* touch_device_alert(DeviceAlertTable& table, const DeviceAlertKey& key, bool active, uint64_t now_us) {
+// of one that is not active. Returns nullptr when there is no room. `silent` is
+// then an active alert that was last heard of a minute ago, if there is one: the
+// caller should end it, and the next report finds room once that is published.
+inline DeviceAlertData* touch_device_alert(DeviceAlertTable& table, const DeviceAlertKey& key, bool active, uint64_t now_us,
+                                           DeviceAlertData** silent = nullptr) {
     if (!table.find(0, key) && active && table.count() == table.capacity()) {
-        DeviceAlertData* oldest = nullptr;
+        DeviceAlertData *ended = nullptr, *oldest = nullptr;
+        bool publishing = false;
+        auto older = [](DeviceAlertData*& found, DeviceAlertData& record) {
+            if (!found || record.report.last_update_us < found->report.last_update_us) found = &record;
+        };
         for (auto& record : table.records) {
             const auto& report = record.report;
-            const AlertState state = report.value.state;
-            if (state == AlertState::active && now_us - report.last_update_us <= 60000000ULL) continue;
-            if (state != AlertState::unknown && report.pending) continue; // it still has to be published
-            if (!oldest || report.last_update_us < oldest->report.last_update_us) oldest = &record;
+            if (report.value.state == AlertState::active) {
+                if (now_us - report.last_update_us > 60000000ULL) older(oldest, record);
+            } else if (report.value.state == AlertState::normal && report.pending) {
+                publishing = true; // clients still have to hear that it is over
+            } else {
+                older(ended, record);
+            }
         }
-        if (oldest) *oldest = DeviceAlertData{};
+        if (ended) *ended = DeviceAlertData{};
+        else if (silent && !publishing) *silent = oldest;
     }
     return table.touch(0, key);
 }
