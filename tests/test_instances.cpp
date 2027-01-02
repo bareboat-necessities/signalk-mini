@@ -360,11 +360,20 @@ void every_value_has_its_own_path() {
     fill(model.batteries.banks, ModelField::ElectricalBatteries);
     fill(model.electrical.chargers, ModelField::ElectricalChargers);
     fill(model.electrical.inverters, ModelField::ElectricalInverters);
+    fill(model.electrical.converters, ModelField::ElectricalConverters);
     fill(model.electrical.ac_buses, ModelField::ElectricalAcBuses);
     fill(model.electrical.dc_sources, ModelField::ElectricalDcSources);
     fill(model.electrical.switch_banks, ModelField::ElectricalSwitchBanks);
     fill(model.fluids.tanks, ModelField::Tanks);
     fill(model.env.zones, ModelField::EnvironmentZones);
+    for (size_t i = 0; i < model.notifications.device_alerts.capacity(); ++i) {
+        auto* alert = touch_device_alert(model.notifications.device_alerts, {AlertSeverity::alarm, AlertCategory::technical, 1, static_cast<uint16_t>(i)}, true, T0);
+        REQUIRE(alert);
+        DeviceAlertReport report;
+        report.state = AlertState::active;
+        alert->report.set(report, T0);
+        f.store.mark_instance(ModelField::DeviceAlerts, i, Can, T0);
+    }
     size_t slots = 0;
     for_each_instance(model, [&](const MutableInstanceRef<float>&, size_t position) { REQUIRE(position < InstanceSlotCount); ++slots; });
     REQUIRE(slots == InstanceSlotCount - (EnvironmentZoneCapacity - model.env.zones.count()));

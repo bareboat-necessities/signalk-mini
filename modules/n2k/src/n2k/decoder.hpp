@@ -5,6 +5,8 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <string.h>
 
 #include <type_traits>
 
@@ -16,7 +18,7 @@ namespace n2k {
 
 // The instance tables of the data model.
 enum class Table : uint8_t {
-    Engines, Batteries, Chargers, Inverters, AcBuses, DcSources, SwitchBanks, Tanks, Zones
+    Engines, Batteries, Chargers, Inverters, Converters, AcBuses, DcSources, SwitchBanks, Tanks, Zones, Alerts
 };
 
 // What one message changed besides the plain values of the model, whose
@@ -30,6 +32,12 @@ struct Decoded {
     Record records[2] = {};   // one message never touches more
     uint8_t record_count = 0;
     bool arrival = false;     // the waypoint arrival flags
+    bool route_name = false;  // these three may have become empty
+    bool from_waypoint = false;
+    bool to_waypoint = false;
+    bool pilot_state = false;
+    bool alert_ended = false; // the record is an alert of another device
+    bool dsc = false;
     bool sky = false;
     bool ais_target = false;
     bool ais_own_vessel = false;
@@ -51,8 +59,9 @@ public:
     static bool is_fix(uint32_t pgn) { return pgn == 129029 || is_partial_fix(pgn); }
 
     Decoded decode(const Message& message, Model& model, const ship_data_model::AisReporter& by) {
-        Context c{Fields(message), model, by, by.now_us, {}};
-        c.result.known = navigation(message.pgn, c) || machinery(message.pgn, c) || environment(message.pgn, c) || ais(message.pgn, c);
+        Context c{Fields(message), model, by, by.now_us, message.source, {}};
+        c.result.known = navigation(message.pgn, c) || machinery(message.pgn, c) || environment(message.pgn, c) || ais(message.pgn, c) ||
+                         notifications(message.pgn, c) || autopilot(message.pgn, c) || truck_engine(message.pgn, c);
         return c.result;
     }
 
@@ -67,6 +76,7 @@ private:
         Model& model;
         const ship_data_model::AisReporter& by;
         uint64_t now;
+        uint8_t source;
         Decoded result;
     };
 
@@ -163,6 +173,14 @@ private:
         case 126992: // system time
             if (set_time(c, 16, 32)) stamp(c, fix);
             return true;
+
+        case 127237: { // heading and track control
+            uint32_t reference;
+            auto& command = m.route.heading_steering_command;
+            if (c.in.integer(14, 2, reference) && reference <= 1 &&
+                number(c, 40, 16, Angle, reference == 0 ? command.heading_true_deg : command.heading_magnetic_deg)) stamp(c, command);
+            return true;
+        }
 
         case 127245: { // rudder
             uint32_t instance = 0;
@@ -267,6 +285,8 @@ private:
         }
 
         case 129284: navigation_data(c); return true;
+
+        case 129285: active_route(c); return true;
 
         case 129291: // set and drift, rapid update
             current(c, 8, 16, 32);
@@ -430,6 +450,41 @@ private:
         }
         if (signed_number(c, 256, 16, 0.01 * Knots, route.rmb.closing_velocity_kn)) stamp(c, route.rmb);
         stamp(c, waypoint);
+    }
+
+    // Waypoints follow each other as in n2k-signalk: where the leg starts, where
+    // it ends, and the ones after that.
+    static void active_route(Context& c) {
+        auto& route = c.model.route;
+        uint32_t count = 0;
+        c.in.integer(16, 16, count);
+        size_t at = 9;
+        auto read = [&](auto& out, bool& changed) {
+            char name[sizeof(out)];
+            if (!c.in.variable_text(at, name, sizeof(name))) name[0] = '\0';
+            if (!skip_text(c, at)) return false;
+            changed = name[0] || out[0]; // an empty name only says something if there was one
+            copy(out, name);
+            return true;
+        };
+        if (!read(route.active.name, c.result.route_name)) return;
+        stamp(c, route.active);
+        ++at;
+        for (uint32_t i = 0; i < count && i < 2; ++i) {
+            at += 2;
+            if (!(i == 0 ? read(route.waypoint.from_waypoint_id, c.result.from_waypoint)
+                         : read(route.waypoint.to_waypoint_id, c.result.to_waypoint))) return;
+            at += 8;
+            stamp(c, route.waypoint);
+        }
+    }
+
+    // Moves on to the byte after a variable text.
+    static bool skip_text(Context& c, size_t& at) {
+        uint64_t length;
+        if (!c.in.raw(at * 8, 8, length) || length < 2 || at + length > c.in.size()) return false;
+        at += static_cast<size_t>(length);
+        return true;
     }
 
     static void wind(Context& c) {
@@ -603,6 +658,17 @@ private:
             }
             return true;
 
+        case 127750: // converter status
+            if (auto* converter = record_at(c, Table::Converters, m.electrical.converters, 8)) {
+                using Condition = ship_data_model::ConditionState;
+                lookup(c, 16, 8, ship_data_model::ConverterState::assisting, converter->operating_state);
+                lookup(c, 24, 2, Condition::error, converter->temperature);
+                lookup(c, 26, 2, Condition::error, converter->overload);
+                lookup(c, 28, 2, Condition::error, converter->low_dc_voltage);
+                lookup(c, 30, 2, Condition::error, converter->ripple);
+            }
+            return true;
+
         case 127751: // DC voltage and current
             if (auto* dc = record_at(c, Table::DcSources, m.electrical.dc_sources, 8)) {
                 number(c, 16, 16, 0.1, dc->voltage_v);
@@ -756,6 +822,241 @@ private:
             if (auto* engine = record(c, Table::Engines, c.model.propulsion.engines, instance))
                 (source == 7 ? engine->oil_pressure_pa : engine->fuel_pressure_pa).set(static_cast<Real>(pressure_pa), c.now);
         }
+    }
+
+    bool notifications(uint32_t pgn, Context& c) {
+        switch (pgn) {
+        case 126983: alert(c); return true;
+        case 126985: alert_text(c); return true;
+        case 129808: dsc_call(c); return true;
+        default: return false;
+        }
+    }
+
+    // What both alert messages start with.
+    static bool alert_key(Context& c, ship_data_model::DeviceAlertKey& key) {
+        using Severity = ship_data_model::AlertSeverity;
+        uint64_t type, category, system;
+        uint32_t id;
+        if (!c.in.raw(0, 4, type) || !c.in.raw(4, 4, category) || !c.in.raw(8, 8, system) || !c.in.integer(24, 16, id)) return false;
+        key.severity = type == 1 ? Severity::emergency : type == 2 ? Severity::alarm : type == 5 ? Severity::warning : Severity::caution;
+        key.category = category <= 1 ? static_cast<ship_data_model::AlertCategory>(category) : ship_data_model::AlertCategory::other;
+        key.system = static_cast<uint8_t>(system);
+        key.id = static_cast<uint16_t>(id);
+        return true;
+    }
+
+    static void set_alert(Context& c, ship_data_model::DeviceAlertData& alert, const ship_data_model::DeviceAlertReport& report) {
+        alert.report.set(report, c.now);
+        c.result.records[c.result.record_count++] = {Table::Alerts, c.model.notifications.device_alerts.slot(alert)};
+    }
+
+    static void alert(Context& c) {
+        using State = ship_data_model::AlertState;
+        ship_data_model::DeviceAlertKey key;
+        if (!alert_key(c, key)) return;
+        uint64_t state, cause = 0;
+        if (!c.in.raw(216, 8, state) || state >= 0xfd) return; // it does not say
+        c.in.raw(104, 16, cause);
+        const bool active = state > 1; // 0 is disabled, 1 is normal
+        ship_data_model::DeviceAlertData* silent = nullptr;
+        auto* alert = ship_data_model::touch_device_alert(c.model.notifications.device_alerts, key, active, c.now, &silent);
+        if (silent) {
+            auto report = silent->report.value;
+            report.state = State::normal;
+            set_alert(c, *silent, report);
+            c.result.alert_ended = true;
+        }
+        if (!alert) return;
+        auto report = alert->report.value;
+        // One of two tanks that is fine again does not end the alert of the other.
+        if (!active && report.state == State::active && report.cause != cause) return;
+        report.severity = key.severity;
+        report.state = active ? State::active : State::normal;
+        report.silenced = c.in.flag(128) || state == 3;
+        report.acknowledged = c.in.flag(129) || state == 4;
+        report.cause = static_cast<uint16_t>(cause);
+        // The text may have been sent before we listened, and the alert must
+        // not wait for it.
+        if (!report.text[0]) snprintf(report.text, sizeof(report.text), "NMEA 2000 alert %u", static_cast<unsigned>(key.id));
+        set_alert(c, *alert, report);
+    }
+
+    static void alert_text(Context& c) {
+        ship_data_model::DeviceAlertKey key;
+        if (!alert_key(c, key)) return;
+        ship_data_model::DeviceAlertReport texts;
+        size_t at = 17;
+        if (!c.in.variable_text(at, texts.text, sizeof(texts.text))) return;
+        if (skip_text(c, at) && !c.in.variable_text(at, texts.location, sizeof(texts.location))) texts.location[0] = '\0';
+        auto* alert = ship_data_model::touch_device_alert(c.model.notifications.device_alerts, key, false, c.now);
+        if (!alert) return;
+        auto report = alert->report.value;
+        if (strcmp(report.text, texts.text) == 0 && strcmp(report.location, texts.location) == 0) return;
+        copy(report.text, texts.text);
+        copy(report.location, texts.location);
+        set_alert(c, *alert, report);
+    }
+
+    // Digital selective calling of a VHF radio.
+    static void dsc_call(Context& c) {
+        auto& call = c.model.comm.dsc.latest_call;
+        uint32_t format;
+        // A call that is cut short must not take the place of a real one.
+        if (!c.in.integer(0, 8, format) || c.in.size() < 21) return;
+        call = {};
+        stamp(c, call);
+        call.first_seen_us = c.now;
+        call.format_specifier.set(static_cast<int32_t>(format), c.now);
+        number(c, 8, 8, 1, call.category);
+        dsc_address(c, 2, call.sender_mmsi);
+        number(c, 56, 8, 1, call.nature_or_first_telecommand);
+        number(c, 64, 8, 1, call.communication_or_second_telecommand);
+        size_t at = 21;
+        if (skip_text(c, at)) { // a telephone number
+            double lat, lon, seconds;
+            if (coordinates(c, at * 8, at * 8 + 32, 32, 1e-7, lat, lon)) {
+                call.latitude_deg.set(lat, c.now);
+                call.longitude_deg.set(lon, c.now);
+            }
+            if (c.in.number(at * 8 + 64, 32, 0.0001, seconds) && seconds < 86401) call.utc_time_s.set(static_cast<Real>(seconds), c.now);
+            dsc_address(c, at + 12, call.address_or_distress_mmsi);
+            uint64_t end;
+            if (c.in.raw(at * 8 + 136, 8, end)) { // 117 asks for an acknowledgement
+                if (end == 122) call.end_signal_type = ship_data_model::DscEndSignalType::ack;
+                if (end == 127) call.end_signal_type = ship_data_model::DscEndSignalType::end_of_sequence;
+            }
+        }
+        ship_data_model::commit_latest_dsc_call(c.model, c.now);
+        c.result.dsc = true;
+    }
+
+    // Ten digits, two in a byte. An MMSI has nine and a 0 after them.
+    static void dsc_address(Context& c, size_t start_byte, char (&out)[16]) {
+        char digits[11];
+        for (size_t i = 0; i < 5; ++i) {
+            uint64_t pair;
+            if (!c.in.raw((start_byte + i) * 8, 8, pair) || pair > 99) return;
+            digits[2 * i] = static_cast<char>('0' + pair / 10);
+            digits[2 * i + 1] = static_cast<char>('0' + pair % 10);
+        }
+        digits[digits[9] == '0' ? 9 : 10] = '\0';
+        if (strspn(digits, "0") != strlen(digits)) copy(out, digits);
+    }
+
+    // Messages of the makers of autopilots.
+    bool autopilot(uint32_t pgn, Context& c) {
+        using Mode = ship_data_model::AutopilotMode;
+        constexpr uint64_t Raymarine = 1851, Simrad = 1857;
+        uint64_t manufacturer, industry, mode, detail;
+        if ((pgn < 65280 || pgn > 65535) && pgn != 126720) return false;
+        if (!c.in.raw(0, 11, manufacturer) || !c.in.raw(13, 3, industry) || industry != 4) return false;
+        auto& pilot = c.model.autopilot.controller;
+        auto& imu = c.model.ins.imu;
+        auto& command = c.model.route.heading_steering_command;
+        auto wind = [&](size_t start) {
+            double angle;
+            if (c.in.number(start, 16, Angle, angle)) pilot.wind_angle_command_deg.set(static_cast<Real>(signed_angle(angle)), c.now);
+        };
+        auto state = [&](bool enabled, Mode steering = Mode::compass) {
+            pilot.enabled.value = enabled;
+            if (enabled) pilot.mode.value = steering;
+            c.result.pilot_state = true;
+        };
+        if (manufacturer == Raymarine) {
+            switch (pgn) {
+            case 65345: wind(16); return true;
+            case 65359: // the heading the pilot measures
+                number(c, 24, 16, Angle, imu.heading_true_deg);
+                number(c, 40, 16, Angle, imu.heading_magnetic_deg);
+                imu.last_update_us = c.now;
+                return true;
+            case 65360: { // the heading it steers
+                const bool is_true = number(c, 24, 16, Angle, command.heading_true_deg);
+                const bool magnetic = number(c, 40, 16, Angle, command.heading_magnetic_deg);
+                if (is_true || magnetic) stamp(c, command);
+                return true;
+            }
+            case 65379:
+                if (!c.in.raw(16, 16, mode)) return true;
+                if (mode == 0 && c.in.raw(32, 16, detail)) detail == 1 ? state(true, Mode::wind) : state(false);
+                else if (mode == 64) state(true);
+                else if (mode == 256) state(true, Mode::wind);
+                else if (mode == 384 || mode == 385) state(true, Mode::nav);
+                return true;
+            case 126720: // from a SeaTalk 1 pilot behind a converter
+                if (!c.in.raw(16, 24, detail) || detail != 0x8481f0) return false;
+                if (!c.in.raw(64, 8, mode) || !c.in.raw(72, 8, detail)) return true;
+                if ((mode == 0 || mode == 64 || mode == 68 || mode == 72) && detail == 0) state(false);
+                else if (mode == 66 && (detail == 0 || detail == 4)) state(true);
+                else if (mode == 70 && detail <= 12 && detail % 4 == 0) state(true, Mode::wind);
+                else if (mode == 74 && detail == 0) state(true, Mode::nav);
+                return true;
+            default: return false;
+            }
+        }
+        if (manufacturer == Simrad) {
+            switch (pgn) {
+            case 65305:
+                if (!c.in.raw(24, 8, detail) || detail != 10) return false;
+                if (!c.in.raw(32, 16, mode)) return true;
+                if (mode & 1u << 6) state(true, Mode::nav);
+                else if (mode & 1u << 10) state(true, Mode::wind);
+                else if (mode & (1u << 4 | 1u << 8)) state(true); // heading, or no drift
+                else if (mode & 1u << 3) state(false);
+                return true;
+            case 65341:
+                if (!c.in.raw(32, 8, mode)) return true;
+                if (mode == 3) wind(48);
+                else if ((mode == 2 || mode == 10 || mode == 11) && number(c, 48, 16, Angle, command.heading_magnetic_deg)) stamp(c, command);
+                return true;
+            default: return false;
+            }
+        }
+        return false;
+    }
+
+    // SAE J1939, which an engine may speak on the same wires. The engines have
+    // the addresses 0 and 1.
+    bool truck_engine(uint32_t pgn, Context& c) {
+        switch (pgn) {
+        case 61443: case 61444: case 65253: case 65262: case 65263: case 65266: case 65270: case 65271: break;
+        default: return false;
+        }
+        if (c.source > 1) return false;
+        auto* engine = record(c, Table::Engines, c.model.propulsion.engines, c.source);
+        if (!engine) return true;
+        auto set = [&](size_t byte, unsigned size, double resolution, double offset, Value<Real>& out) {
+            uint64_t value, high;
+            // The highest byte of a value that is there is at most 0xfa.
+            if (!c.in.raw(byte * 8, size * 8, value) || !c.in.raw((byte + size - 1) * 8, 8, high) || high > 0xfa) return;
+            out.set(static_cast<Real>(static_cast<double>(value) * resolution + offset), c.now);
+        };
+        constexpr double ToKelvin = ZeroCelsius - 273;
+        switch (pgn) {
+        case 61443: set(2, 1, 0.01, 0, engine->load_ratio); break;
+        case 61444:
+            set(2, 1, 0.01, -1.25, engine->torque_ratio);
+            set(3, 2, 0.125 / 60, 0, engine->speed_hz);
+            break;
+        case 65253: set(0, 4, 0.05 * 3600, 0, engine->run_time_s); break;
+        case 65262:
+            set(0, 1, 1, ZeroCelsius - 40, engine->temperature_k);
+            set(2, 2, 0.03125, ToKelvin, engine->oil_temperature_k);
+            break;
+        case 65263:
+            set(0, 1, 4000, 0, engine->fuel_pressure_pa);
+            set(3, 1, 4000, 0, engine->oil_pressure_pa);
+            set(6, 1, 2000, 0, engine->coolant_pressure_pa);
+            break;
+        case 65266: set(0, 2, 0.05 / 3.6e6, 0, engine->fuel_rate_m3_s); break;
+        case 65270:
+            set(1, 1, 2000, 0, engine->boost_pressure_pa);
+            set(5, 2, 0.03125, ToKelvin, engine->exhaust_temperature_k);
+            break;
+        case 65271: set(2, 2, 0.05, 0, engine->alternator_voltage_v); break;
+        }
+        return true;
     }
 
     // Every AIS PGN starts with the message type, the repeat indicator and the MMSI.

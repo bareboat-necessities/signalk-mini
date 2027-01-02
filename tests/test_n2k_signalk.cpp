@@ -15,6 +15,7 @@
 #include <n2k/library.hpp>
 #include <signalk_mini/nmea2000_input.hpp>
 #include <signalk_mini/publisher.hpp>
+#include <signalk_mini/signalk_full_model_writer.hpp>
 
 #define REQUIRE(x) do { if (!(x)) { std::fprintf(stderr, "FAILED %s:%d: %s\n", __FILE__, __LINE__, #x); std::exit(1); } } while (0)
 
@@ -115,10 +116,115 @@ void claimed_addresses() {
     bus.input.disconnect(FirstConnectorSourceId, bus.now);
     REQUIRE(!known(1) && !known(3));
 }
+
+// What the alerts, the radio, the pilot and the route are called in Signal K.
+void other_messages() {
+    Bus bus;
+    auto raw = [&](uint32_t pgn, const std::vector<uint8_t>& data, uint8_t source) {
+        REQUIRE(bus.input.feed({pgn, source, data.data(), data.size()}, FirstConnectorSourceId, bus.now));
+    };
+    std::vector<uint8_t> alert(28, 0), text = {0x12, 5, 0, 0xe9, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 1, '"', 'H', 'o', 't', '"', '\\', '!', 4, 1, 'E', 'R'};
+    alert[0] = 0x12;
+    alert[1] = 5;
+    alert[3] = 0xe9;
+    alert[4] = 3;
+    alert[27] = 2;
+    raw(126985, text, Gps);
+    REQUIRE(bus.publish().values.empty());
+    raw(126983, alert, Gps);
+    raw(127750, {1, 0, 3, 0xff, 0xff, 0xff, 0xff, 0xff}, Gps);
+    raw(65379, {0x3b, 0x9f, 0x40, 0, 0, 0, 0, 0xff}, Plotter);
+    raw(65345, {0x3b, 0x9f, 0x10, 0x27, 0xff, 0xff, 0xff, 0xff}, Plotter);
+    SetN2kPGN129285(bus.msg, 0, 1, 2, N2kdir_forward, "Home", N2kDD002_No);
+    REQUIRE(AppendN2kPGN129285(bus.msg, 1, "Harbour", 42, -70) && AppendN2kPGN129285(bus.msg, 2, "Buoy", 42.5, -70.25));
+    bus.send(Plotter);
+    Sink sink = bus.publish();
+    const std::string hot = "\"message\":\"\\\"Hot\\\"\\\\!\",\"location\":\"ER\"}";
+    REQUIRE(sink.text("n2k-20 notifications.nmea.alarm.technical.5.1001") == "{\"state\":\"alarm\",\"method\":[\"visual\",\"sound\"]," + hot);
+    REQUIRE(sink.text("n2k-20 electrical.converters.0.operatingState") == "\"bulk\"");
+    REQUIRE(sink.text("n2k-21 steering.autopilot.state") == "\"auto\"");
+    sink.near("n2k-21 steering.autopilot.target.windAngleApparent", 1);
+    REQUIRE(sink.text("n2k-21 navigation.courseGreatCircle.activeRoute.name") == "\"Home\"");
+    REQUIRE(sink.text("n2k-21 navigation.courseGreatCircle.previousPoint.id") == "\"Harbour\"");
+    REQUIRE(sink.text("n2k-21 navigation.courseGreatCircle.nextPoint.id") == "\"Buoy\"");
+
+    // A client that connects later gets the same, and REST too.
+    Sink snapshot;
+    REQUIRE(bus.publisher->publish_current(snapshot, bus.now));
+    for (const auto& value : sink.values) REQUIRE(snapshot.text(value.first.c_str()) == value.second);
+    char json[4096];
+    SignalKJsonStreamWriter out(json, sizeof(json));
+    REQUIRE(SignalKFullModelWriter<float>().write_api_path(out, "vessels/self", *bus.store, bus.config, bus.now) == SignalKModelWriteResult::Written);
+    JsonDocument doc;
+    REQUIRE(!deserializeJson(doc, json));
+    REQUIRE(doc["notifications"]["nmea"]["alarm"]["technical"]["5"]["1001"]["value"]["message"] == "\"Hot\"\\!");
+
+    alert[27] = 1;
+    raw(126983, alert, Gps);
+    REQUIRE(bus.publish().text("n2k-20 notifications.nmea.alarm.technical.5.1001") == "{\"state\":\"normal\",\"method\":[]," + hot);
+
+    // Names that are gone are taken back, once.
+    for (int i = 0; i < 2; ++i) {
+        SetN2kPGN129285(bus.msg, 0, 1, 3, N2kdir_forward, "", N2kDD002_No);
+        REQUIRE(AppendN2kPGN129285(bus.msg, 1, "", 42, -70) && AppendN2kPGN129285(bus.msg, 2, "", 42.5, -70.25));
+        bus.send(Plotter);
+        sink = bus.publish();
+        REQUIRE(sink.values.size() == (i ? 0u : 3u));
+        for (const auto& value : sink.values) REQUIRE(value.second == "null");
+    }
+}
+
+// However long its texts are, the state of an alert reaches the clients of a
+// server with small buffers.
+void long_alerts() {
+    Bus bus;
+    std::vector<uint8_t> text = {0x01, 255, 0, 0xfc, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 1};
+    text.insert(text.end(), 63, '"');
+    text.insert(text.end(), {33, 1});
+    text.insert(text.end(), 31, 'L');
+    std::vector<uint8_t> alert(28, 0);
+    alert[0] = 0x01;
+    alert[1] = 255;
+    alert[3] = 0xfc;
+    alert[4] = 0xff;
+    alert[27] = 2;
+    REQUIRE(bus.input.feed({126985, 250, text.data(), text.size()}, FirstConnectorSourceId, bus.now));
+    REQUIRE(bus.input.feed({126983, 250, alert.data(), alert.size()}, FirstConnectorSourceId, bus.now));
+    SignalKPublisher<float, 384, 8> small(*bus.store, bus.config);
+    Sink sink;
+    while (bus.store->pending_change_count()) small.publish_pending(sink);
+    const std::string got = sink.text("n2k-250 notifications.nmea.emergencyalarm.navigational.255.65532");
+    REQUIRE(got.find("{\"state\":\"emergency\",\"method\":[\"visual\",\"sound\"],\"message\":\"\\\"") == 0);
+    REQUIRE(small.truncated_value_count() == 1 && small.dropped_publish_count() == 0);
+}
+
+// An alert that gives way to another is ended first, by the device it is from.
+void full_alert_table() {
+    Bus bus;
+    std::vector<uint8_t> alert(28, 0);
+    alert[0] = 0x12;
+    alert[27] = 2;
+    auto send = [&](uint8_t source, size_t id) {
+        alert[3] = static_cast<uint8_t>(id);
+        REQUIRE(bus.input.feed({126983, source, alert.data(), alert.size()}, FirstConnectorSourceId, bus.now));
+        return bus.publish();
+    };
+    for (size_t i = 0; i < ship_data_model::DeviceAlertCapacity; ++i, ++bus.now) send(Gps, i);
+    bus.now += 61000000;
+    Sink sink = send(Plotter, 200);
+    REQUIRE(sink.values.size() == 1);
+    REQUIRE(sink.text("n2k-20 notifications.nmea.alarm.technical.0.0").find("{\"state\":\"normal\"") == 0);
+    sink = send(Plotter, 200);
+    REQUIRE(sink.values.size() == 1);
+    REQUIRE(sink.text("n2k-21 notifications.nmea.alarm.technical.0.200").find("{\"state\":\"alarm\"") == 0);
+}
 } // namespace
 
 int main() {
     claimed_addresses();
+    other_messages();
+    long_alerts();
+    full_alert_table();
     Bus bus;
     // Two devices that report the same values stay apart.
     SetN2kPGN129025(bus.msg, 42.25, -70.5);

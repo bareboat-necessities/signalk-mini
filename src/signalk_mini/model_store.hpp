@@ -296,7 +296,7 @@ public:
     size_t change_queue_capacity() const { return changes_.capacity(); }
     size_t change_queue_high_watermark() const { return changes_.high_watermark(); }
     uint64_t autopilot_state_last_update_us() const { return autopilot_state_last_update_us_; }
-    SourceId autopilot_state_source_id() const { return autopilot_state_source_id_; }
+    ReceiverId autopilot_state_receiver() const { return autopilot_state_receiver_; }
 
     void record_current(ModelField field, ReceiverId id) {
         const size_t field_index = static_cast<size_t>(field);
@@ -520,8 +520,17 @@ public:
         case ModelField::WindTrueAngleDeg: return EnvironmentWindAngleTrueWater;
         case ModelField::WindTrueSpeedKn: return EnvironmentWindSpeedTrue;
         case ModelField::ImuRateOfTurnDegS: return NavigationRateOfTurn;
+        case ModelField::RouteActiveName: return NavigationCourseGreatCircleActiveRouteName;
+        case ModelField::RouteWaypointFromId: return NavigationCourseGreatCirclePreviousPointId;
+        case ModelField::RouteWaypointToId: return NavigationCourseGreatCircleNextPointId;
         default: return nullptr;
         }
+    }
+
+    // `id` says that there is no value any more; clients get null. Only for the
+    // fields with an instrument_path().
+    void mark_withdrawn(ModelField field, ReceiverId id, uint64_t now) {
+        if (!remote(id.source) && instrument_path(field)) unavailable(field, id, now);
     }
 
     void mark_changed(ModelField field, ReceiverId id, uint64_t now_us, bool standalone = false) {
@@ -549,7 +558,7 @@ public:
         record_current(field, id);
         if (field == ModelField::AutopilotMode || field == ModelField::AutopilotEnabled) {
             autopilot_state_last_update_us_ = now_us;
-            autopilot_state_source_id_ = source_id;
+            autopilot_state_receiver_ = id;
         }
         ModelChange change{field, source_id, model_change_timestamp_ms(now_us), ++sequence_};
         uint16_t slot = UINT16_MAX;
@@ -671,7 +680,7 @@ private:
     uint32_t sequence_ = 0;
     uint64_t marked_change_count_ = 0;
     uint64_t autopilot_state_last_update_us_ = 0;
-    SourceId autopilot_state_source_id_ = 0;
+    ReceiverId autopilot_state_receiver_{};
     SourceId latest_source_id_[FieldCount]{};
     uint64_t latest_peer_[FieldCount]{};
     uint8_t present_bits_[PresenceBytes]{};

@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "../core_data_types.hpp"
+#include "../instance_table.hpp"
 
 namespace ship_data_model {
 
@@ -13,6 +14,74 @@ static const uint8_t NAVTEX_MESSAGE_HISTORY_CAPACITY = 8;
 static const uint8_t ALERT_LIST_ENTRY_CAPACITY = 8;
 static const uint8_t INMARSAT_SAFETYNET_MESSAGE_HISTORY_CAPACITY = 4;
 static const uint16_t INMARSAT_SAFETYNET_MESSAGE_TEXT_CAPACITY = 512;
+
+// Alerts that devices report one by one, such as those of NMEA 2000.
+#if defined(ARDUINO)
+inline constexpr size_t DeviceAlertCapacity = 8;
+#else
+inline constexpr size_t DeviceAlertCapacity = 32;
+#endif
+
+enum class AlertSeverity : uint8_t { caution, warning, alarm, emergency };
+enum class AlertCategory : uint8_t { navigational, technical, other };
+enum class AlertState : uint8_t { unknown, normal, active };
+
+struct DeviceAlertKey {
+    AlertSeverity severity{};
+    AlertCategory category{};
+    uint8_t system = 0;
+    uint16_t id = 0;
+
+    bool operator==(const DeviceAlertKey& o) const {
+        return severity == o.severity && category == o.category && system == o.system && id == o.id;
+    }
+};
+
+// The state and the texts of an alert arrive in separate messages. Until the
+// first state the alert is unknown and is not published.
+struct DeviceAlertReport {
+    AlertSeverity severity{}; // the same as in the key
+    AlertState state{};
+    bool silenced = false;
+    bool acknowledged = false;
+    uint16_t cause = 0; // the instance and index of what the alert is about
+    char text[64] = {0};
+    char location[32] = {0};
+};
+
+struct DeviceAlertData : InstanceRecord<DeviceAlertKey> {
+    InstanceValue<DeviceAlertReport> report;
+};
+
+using DeviceAlertTable = InstanceTable<DeviceAlertData, DeviceAlertCapacity>;
+
+// Finds or creates the record of an alert. An active alert may take the place
+// of one that is not active. Returns nullptr when there is no room. `silent` is
+// then an active alert that was last heard of a minute ago, if there is one: the
+// caller should end it, and the next report finds room once that is published.
+inline DeviceAlertData* touch_device_alert(DeviceAlertTable& table, const DeviceAlertKey& key, bool active, uint64_t now_us,
+                                           DeviceAlertData** silent = nullptr) {
+    if (!table.find(0, key) && active && table.count() == table.capacity()) {
+        DeviceAlertData *ended = nullptr, *oldest = nullptr;
+        bool publishing = false;
+        auto older = [](DeviceAlertData*& found, DeviceAlertData& record) {
+            if (!found || record.report.last_update_us < found->report.last_update_us) found = &record;
+        };
+        for (auto& record : table.records) {
+            const auto& report = record.report;
+            if (report.value.state == AlertState::active) {
+                if (now_us - report.last_update_us > 60000000ULL) older(oldest, record);
+            } else if (report.value.state == AlertState::normal && report.pending) {
+                publishing = true; // clients still have to hear that it is over
+            } else {
+                older(ended, record);
+            }
+        }
+        if (ended) *ended = DeviceAlertData{};
+        else if (silent && !publishing) *silent = oldest;
+    }
+    return table.touch(0, key);
+}
 
 template<typename Real = float>
 struct AlertAcknowledgementData {
@@ -366,6 +435,7 @@ struct NotificationNavtexData {
 template<typename Real = float>
 struct NotificationsData {
     NotificationAlertsData<Real> alerts;
+    DeviceAlertTable device_alerts;
     NotificationMessagesData<Real> messages;
     NotificationDscData<Real> dsc;
     NotificationInmarsatData<Real> inmarsat;

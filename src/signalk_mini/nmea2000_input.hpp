@@ -63,13 +63,29 @@ public:
             store_.mark_gnss_details(gnss_before, id, now);
         }
         before.for_each_changed(Revisions(model), [&](ModelField field) { mark(field, id, now); });
-        for (uint8_t i = 0; i < decoded.record_count; ++i)
-            store_.mark_instance(instance_field(decoded.records[i].table), decoded.records[i].slot, id, now);
+        for (uint8_t i = 0; i < decoded.record_count; ++i) {
+            const size_t slot = decoded.records[i].slot;
+            const ReceiverId owner = decoded.alert_ended ? store_.instance_receiver(model.notifications.device_alerts.records[slot].report.origin) : id;
+            store_.mark_instance(instance_field(decoded.records[i].table), slot, owner, now);
+        }
         if (decoded.sky) store_.mark_sky(id, now);
         if (decoded.arrival) {
             store_.mark_changed(ModelField::RouteWaypointArrivalCircleEntered, id, now);
             store_.mark_changed(ModelField::RouteWaypointPerpendicularPassed, id, now);
         }
+        auto name = [&](bool changed, ModelField field, const char* text) {
+            if (!changed) return;
+            if (text[0]) store_.mark_changed(field, id, now);
+            else store_.mark_withdrawn(field, id, now);
+        };
+        name(decoded.route_name, ModelField::RouteActiveName, model.route.active.name);
+        name(decoded.from_waypoint, ModelField::RouteWaypointFromId, model.route.waypoint.from_waypoint_id);
+        name(decoded.to_waypoint, ModelField::RouteWaypointToId, model.route.waypoint.to_waypoint_id);
+        if (decoded.pilot_state) {
+            store_.mark_changed(ModelField::AutopilotMode, id, now);
+            store_.mark_changed(ModelField::AutopilotEnabled, id, now);
+        }
+        if (decoded.dsc) store_.mark_changed(ModelField::DscStructuredNotification, id, now);
         if (decoded.ais_target) store_.mark_changed(ModelField::AisTargetsObject, id, now);
         if (decoded.ais_own_vessel) store_.mark_changed(ModelField::AisOwnVesselObject, id, now);
         if (decoded.ais_safety) store_.mark_changed(ModelField::AisSafetyObject, id, now);
@@ -157,6 +173,9 @@ private:
             add(ModelField::SeaDepthBelowKeelM, m.sea.depth_below_keel_m.revision);
             add(ModelField::SeaTransducerToKeelM, m.sea.transducer_to_keel_m.revision);
             add(ModelField::SteeringRudderAngleDeg, m.steering.rudder.angle_deg.revision);
+            add(ModelField::AutopilotWindAngleCommandDeg, m.autopilot.controller.wind_angle_command_deg.revision);
+            add(ModelField::RouteHeadingSteeringCommandTrueDeg, m.route.heading_steering_command.heading_true_deg.revision);
+            add(ModelField::RouteHeadingSteeringCommandMagneticDeg, m.route.heading_steering_command.heading_magnetic_deg.revision);
             add(ModelField::RouteLogTotalDistanceNmi, m.route.log.total_distance_nmi.revision);
             add(ModelField::RouteLogTripDistanceNmi, m.route.log.trip_distance_nmi.revision);
             add(ModelField::RouteApbXteNmi, m.route.apb.xte_nmi.revision);
@@ -177,7 +196,7 @@ private:
         }
 
     private:
-        static constexpr size_t Capacity = 46;
+        static constexpr size_t Capacity = 49;
         struct Value {
             ModelField field;
             uint8_t revision;
@@ -219,11 +238,13 @@ private:
         case n2k::Table::Batteries: return ModelField::ElectricalBatteries;
         case n2k::Table::Chargers: return ModelField::ElectricalChargers;
         case n2k::Table::Inverters: return ModelField::ElectricalInverters;
+        case n2k::Table::Converters: return ModelField::ElectricalConverters;
         case n2k::Table::AcBuses: return ModelField::ElectricalAcBuses;
         case n2k::Table::DcSources: return ModelField::ElectricalDcSources;
         case n2k::Table::SwitchBanks: return ModelField::ElectricalSwitchBanks;
         case n2k::Table::Tanks: return ModelField::Tanks;
         case n2k::Table::Zones: return ModelField::EnvironmentZones;
+        case n2k::Table::Alerts: return ModelField::DeviceAlerts;
         }
         return ModelField::None;
     }

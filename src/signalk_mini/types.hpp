@@ -193,6 +193,8 @@ enum class ModelField : uint16_t {
     EnvTheoreticalWindChillC,
     EnvHeatIndexC,
     WindSpeedOverGroundKn,
+    AutopilotWindAngleCommandDeg,
+    RouteActiveName,
 
     // Tables of numbered devices. Report them with ModelStore::mark_instance();
     // instance_schema.hpp relies on this block staying together.
@@ -200,11 +202,13 @@ enum class ModelField : uint16_t {
     ElectricalBatteries,
     ElectricalChargers,
     ElectricalInverters,
+    ElectricalConverters,
     ElectricalAcBuses,
     ElectricalDcSources,
     ElectricalSwitchBanks,
     Tanks,
     EnvironmentZones,
+    DeviceAlerts,
     Count,
 };
 

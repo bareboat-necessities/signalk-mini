@@ -6,22 +6,6 @@
 // Included inside Nmea0183RxConnector.
 
 static constexpr uint64_t DSC_DSE_TIMEOUT_US = 500000ULL;
-static constexpr uint64_t DSC_DUPLICATE_WINDOW_US = 10000000ULL;
-
-enum DscFormatSpecifier : int32_t {
-    DSC_FORMAT_GEOGRAPHIC_AREA = 102,
-    DSC_FORMAT_DISTRESS = 112,
-    DSC_FORMAT_GROUP = 114,
-    DSC_FORMAT_ALL_SHIPS = 116,
-    DSC_FORMAT_INDIVIDUAL = 120
-};
-
-enum DscCategory : int32_t {
-    DSC_CATEGORY_ROUTINE = 100,
-    DSC_CATEGORY_SAFETY = 108,
-    DSC_CATEGORY_URGENCY = 110,
-    DSC_CATEGORY_DISTRESS = 112
-};
 
 enum DscEndSignal : char {
     DSC_END_SIGNAL_ACKNOWLEDGE = 'A',
@@ -29,35 +13,9 @@ enum DscEndSignal : char {
     DSC_END_SIGNAL_END_OF_SEQUENCE = 'E'
 };
 
-static bool dsc_format_is_distress(int32_t code) {
-    return code == DSC_FORMAT_DISTRESS;
-}
-
-static bool dsc_category_is_distress(int32_t code) {
-    return code == DSC_CATEGORY_DISTRESS;
-}
-
-static bool dsc_category_is_urgency(int32_t code) {
-    return code == DSC_CATEGORY_URGENCY;
-}
-
-static bool dsc_category_is_safety(int32_t code) {
-    return code == DSC_CATEGORY_SAFETY;
-}
-
-static bool dsc_category_is_routine(int32_t code) {
-    return code == DSC_CATEGORY_ROUTINE;
-}
-
 static bool dsc_end_signal_is_ack(char eos) {
     const auto signal = static_cast<DscEndSignal>(eos);
     return signal == DSC_END_SIGNAL_ACKNOWLEDGE || signal == DSC_END_SIGNAL_RETRANSMIT_ACK;
-}
-
-static bool dsc_priority_is_alert(ship_data_model::DscPriority priority) {
-    return priority == ship_data_model::DscPriority::distress ||
-           priority == ship_data_model::DscPriority::urgency ||
-           priority == ship_data_model::DscPriority::safety;
 }
 
 static bool dsc_char_is_digit(char c) {
@@ -66,33 +24,6 @@ static bool dsc_char_is_digit(char c) {
 
 static bool dsc_char_is_alpha(char c) {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
-}
-
-static ship_data_model::DscPriority dsc_priority_from_codes(
-    bool has_format,
-    int32_t format,
-    bool has_category,
-    int32_t category) {
-    if ((has_format && dsc_format_is_distress(format)) ||
-        (has_category && dsc_category_is_distress(category))) {
-        return ship_data_model::DscPriority::distress;
-    }
-    if (has_category && dsc_category_is_urgency(category)) return ship_data_model::DscPriority::urgency;
-    if (has_category && dsc_category_is_safety(category)) return ship_data_model::DscPriority::safety;
-    if (has_category && dsc_category_is_routine(category)) return ship_data_model::DscPriority::routine;
-    return ship_data_model::DscPriority::unknown;
-}
-
-static ship_data_model::DscAddressType dsc_address_type_from_format(bool has_format, int32_t format) {
-    if (!has_format) return ship_data_model::DscAddressType::unknown;
-    switch (format) {
-    case DSC_FORMAT_DISTRESS: return ship_data_model::DscAddressType::distress;
-    case DSC_FORMAT_INDIVIDUAL: return ship_data_model::DscAddressType::individual;
-    case DSC_FORMAT_ALL_SHIPS: return ship_data_model::DscAddressType::all_ships;
-    case DSC_FORMAT_GROUP: return ship_data_model::DscAddressType::group;
-    case DSC_FORMAT_GEOGRAPHIC_AREA: return ship_data_model::DscAddressType::geographic_area;
-    default: return ship_data_model::DscAddressType::unknown;
-    }
 }
 
 static ship_data_model::DscEndSignalType dsc_end_signal_type_from_char(char eos) {
@@ -119,60 +50,6 @@ bool dse_matches_pending_dsc(ship_data_model::SensorSource source) const {
         return false;
     }
     return true;
-}
-
-static bool dsc_stamped_i32_equal(const ship_data_model::Stamped<int32_t>& a,
-                                  const ship_data_model::Stamped<int32_t>& b) {
-    if (a.valid != b.valid) return false;
-    return !a.valid || a.value == b.value;
-}
-
-bool dsc_call_matches_duplicate_key(const ship_data_model::DscCallData<Real>& a,
-                                    const ship_data_model::DscCallData<Real>& b) const {
-    if (b.last_update_us == 0) return false;
-    if (strcmp(a.sender_mmsi, b.sender_mmsi) != 0) return false;
-    if (!dsc_stamped_i32_equal(a.format_specifier, b.format_specifier)) return false;
-    if (!dsc_stamped_i32_equal(a.category, b.category)) return false;
-    if (!dsc_stamped_i32_equal(a.nature_or_first_telecommand, b.nature_or_first_telecommand)) return false;
-    if (!dsc_stamped_i32_equal(a.communication_or_second_telecommand, b.communication_or_second_telecommand)) return false;
-    if (strcmp(a.position_code, b.position_code) != 0) return false;
-    if (strcmp(a.address_or_distress_mmsi, b.address_or_distress_mmsi) != 0) return false;
-    if (strcmp(a.field10, b.field10) != 0) return false;
-    if (a.end_of_sequence != b.end_of_sequence) return false;
-    if (a.priority != b.priority) return false;
-    if (a.address_type != b.address_type) return false;
-    return true;
-}
-
-int32_t find_recent_dsc_duplicate(const ship_data_model::DscCommData<Real>& comm,
-                                  const ship_data_model::DscCallData<Real>& call,
-                                  uint64_t now_us) const {
-    for (uint8_t i = 0; i < ship_data_model::DSC_CALL_HISTORY_CAPACITY; ++i) {
-        const auto& candidate = comm.recent_calls[i];
-        if (candidate.last_update_us == 0) continue;
-        if (now_us >= candidate.last_update_us &&
-            now_us - candidate.last_update_us > DSC_DUPLICATE_WINDOW_US) {
-            continue;
-        }
-        if (dsc_call_matches_duplicate_key(call, candidate)) return static_cast<int32_t>(i);
-    }
-    return -1;
-}
-
-void push_recent_dsc_call(ship_data_model::DscCommData<Real>& comm,
-                          const ship_data_model::DscCallData<Real>& call,
-                          uint64_t now_us) {
-    int32_t next = comm.recent_call_next_index.valid ? comm.recent_call_next_index.value : 0;
-    if (next < 0 || next >= ship_data_model::DSC_CALL_HISTORY_CAPACITY) next = 0;
-
-    comm.recent_calls[static_cast<uint8_t>(next)] = call;
-
-    int32_t count = comm.recent_call_count.valid ? comm.recent_call_count.value : 0;
-    if (count < ship_data_model::DSC_CALL_HISTORY_CAPACITY) ++count;
-
-    const int32_t next_after = (next + 1) % ship_data_model::DSC_CALL_HISTORY_CAPACITY;
-    comm.recent_call_count.set(count, now_us);
-    comm.recent_call_next_index.set(next_after, now_us);
 }
 
 template<typename Call>
@@ -229,100 +106,6 @@ void decode_dse_payload(Call& dst, const char* payload, uint64_t now_us) const {
     }
 }
 
-template<typename Alert>
-bool dsc_alert_matches_current(const Alert& alert) const {
-    const auto& dsc = dsc_state_.message;
-    if (alert.first_seen_us == 0) return false;
-    if (strcmp(alert.sender_mmsi, dsc.sender_mmsi) != 0) return false;
-    if (dsc.category.last_update_us) {
-        if (!alert.category.valid || alert.category.value != dsc.category.value) return false;
-    }
-    if (dsc.nature_or_first_telecommand.last_update_us) {
-        if (!alert.nature_or_first_telecommand.valid ||
-            alert.nature_or_first_telecommand.value != dsc.nature_or_first_telecommand.value) {
-            return false;
-        }
-    }
-    if (dsc.has_position) {
-        if (!alert.latitude_deg.valid || !alert.longitude_deg.valid) return false;
-        if (alert.latitude_deg.value != static_cast<ship_data_model::Coordinate>(dsc.latitude_deg)) return false;
-        if (alert.longitude_deg.value != static_cast<ship_data_model::Coordinate>(dsc.longitude_deg)) return false;
-    }
-    return true;
-}
-
-template<typename Model, typename Alert>
-bool commit_dsc_alert(Model& model,
-                      Alert& alert,
-                      const char* alert_text,
-                      uint64_t now_us,
-                      ship_data_model::SensorSource source,
-                      bool duplicate) {
-    const auto& dsc = dsc_state_.message;
-    const bool same_alert = dsc_alert_matches_current(alert);
-    const bool acknowledged = dsc_end_signal_is_ack(dsc.end_of_sequence);
-    const int32_t previous_repeats = alert.repeat_count.valid ? alert.repeat_count.value : 0;
-    const bool previously_acknowledged = same_alert && alert.acknowledged;
-
-    if (acknowledged && !same_alert) return false;
-
-    if (!same_alert) {
-        alert = Alert{};
-        alert.first_seen_us = now_us;
-    }
-
-    set_source(alert.source, source);
-    nmea_copy_cstr(alert.sender_mmsi, sizeof(alert.sender_mmsi), dsc.sender_mmsi);
-    nmea_copy_cstr(alert.address_or_distress_mmsi,
-                   sizeof(alert.address_or_distress_mmsi),
-                   dsc.address_or_distress_mmsi);
-    if (dsc.category.last_update_us) alert.category.set(dsc.category.value, now_us);
-    if (dsc.nature_or_first_telecommand.last_update_us) {
-        alert.nature_or_first_telecommand.set(dsc.nature_or_first_telecommand.value, now_us);
-    }
-    if (dsc.has_position) {
-        alert.latitude_deg.set(static_cast<ship_data_model::Coordinate>(dsc.latitude_deg), now_us);
-        alert.longitude_deg.set(static_cast<ship_data_model::Coordinate>(dsc.longitude_deg), now_us);
-    }
-    if (dsc.has_utc_time) alert.utc_time_s.set(static_cast<Real>(dsc.utc_time_s), now_us);
-    nmea_copy_cstr(alert.alert_text, sizeof(alert.alert_text), alert_text);
-    alert.active = true;
-    alert.acknowledged = previously_acknowledged || acknowledged;
-    alert.resolved = false;
-    alert.duplicate = duplicate;
-    alert.repeat_count.set(same_alert ? previous_repeats + 1 : 1, now_us);
-    alert.last_update_us = now_us;
-    (void)model;
-    return true;
-}
-
-template<typename Model>
-bool promote_dsc_notifications(Model& model,
-                               uint64_t now_us,
-                               ship_data_model::SensorSource source,
-                               bool duplicate) {
-    const auto& dsc = dsc_state_.message;
-    const int32_t format = dsc.format_specifier.last_update_us ? dsc.format_specifier.value : 0;
-    const int32_t category = dsc.category.last_update_us ? dsc.category.value : 0;
-    const bool acknowledged = dsc_end_signal_is_ack(dsc.end_of_sequence);
-
-    if (dsc_format_is_distress(format) || dsc_category_is_distress(category)) {
-        if (!commit_dsc_alert(model, model.notifications.dsc.distress, "DSC distress", now_us, source, duplicate)) return false;
-        if (!duplicate && !acknowledged) model.comm.dsc.distress_count.set(model.comm.dsc.distress_count.value + 1, now_us);
-        return true;
-    } else if (dsc_category_is_urgency(category)) {
-        if (!commit_dsc_alert(model, model.notifications.dsc.urgency, "DSC urgency", now_us, source, duplicate)) return false;
-        if (!duplicate && !acknowledged) model.comm.dsc.urgency_count.set(model.comm.dsc.urgency_count.value + 1, now_us);
-        return true;
-    } else if (dsc_category_is_safety(category)) {
-        if (!commit_dsc_alert(model, model.notifications.dsc.safety, "DSC safety", now_us, source, duplicate)) return false;
-        if (!duplicate && !acknowledged) model.comm.dsc.safety_count.set(model.comm.dsc.safety_count.value + 1, now_us);
-        return true;
-    }
-
-    return false;
-}
-
 template<typename Model>
 bool commit_dsc_message_to_model(Model& model,
                                  uint64_t now_us,
@@ -336,15 +119,10 @@ bool commit_dsc_message_to_model(Model& model,
     auto& dst = comm.latest_call;
     dst = ship_data_model::DscCallData<Real>{};
 
-    const bool has_format = dsc.format_specifier.last_update_us != 0;
-    const bool has_category = dsc.category.last_update_us != 0;
-    const int32_t format = has_format ? dsc.format_specifier.value : 0;
-    const int32_t category = has_category ? dsc.category.value : 0;
-
     set_source(dst.source, source);
-    if (has_format) dst.format_specifier.set(format, now_us);
+    if (dsc.format_specifier.last_update_us) dst.format_specifier.set(dsc.format_specifier.value, now_us);
     nmea_copy_cstr(dst.sender_mmsi, sizeof(dst.sender_mmsi), dsc.sender_mmsi);
-    if (has_category) dst.category.set(category, now_us);
+    if (dsc.category.last_update_us) dst.category.set(dsc.category.value, now_us);
     if (dsc.nature_or_first_telecommand.last_update_us) {
         dst.nature_or_first_telecommand.set(dsc.nature_or_first_telecommand.value, now_us);
     }
@@ -364,8 +142,6 @@ bool commit_dsc_message_to_model(Model& model,
                    dsc.address_or_distress_mmsi);
     nmea_copy_cstr(dst.field10, sizeof(dst.field10), dsc.field10);
     dst.end_of_sequence = dsc.end_of_sequence;
-    dst.priority = dsc_priority_from_codes(has_format, format, has_category, category);
-    dst.address_type = dsc_address_type_from_format(has_format, format);
     dst.end_signal_type = dsc_end_signal_type_from_char(dsc.end_of_sequence);
     dst.expansion_expected = dsc_expansion_expected();
     dst.expansion_received = expansion_received;
@@ -384,39 +160,10 @@ bool commit_dsc_message_to_model(Model& model,
 
     dst.field_count.set(dst.expansion_expected ? 11 : 10, now_us);
     dst.first_seen_us = dsc.last_update_us != 0 ? dsc.last_update_us : now_us;
-    dst.last_update_us = now_us;
-    dst.repeat_count.set(1, now_us);
-
-    const bool acknowledged = dsc_end_signal_is_ack(dst.end_of_sequence);
-    const bool alert_ack = acknowledged && dsc_priority_is_alert(dst.priority);
-    const int32_t duplicate_index = find_recent_dsc_duplicate(comm, dst, now_us);
-    if (duplicate_index >= 0) {
-        const auto& previous = comm.recent_calls[static_cast<uint8_t>(duplicate_index)];
-        const int32_t previous_repeats = previous.repeat_count.valid ? previous.repeat_count.value : 1;
-        dst.duplicate = true;
-        dst.repeat_count.set(previous_repeats + 1, now_us);
-        if (previous.first_seen_us != 0) dst.first_seen_us = previous.first_seen_us;
-        const bool promoted = promote_dsc_notifications(model, now_us, source, true);
-        if (alert_ack && !promoted) dst.orphan_ack = true;
-        comm.recent_calls[static_cast<uint8_t>(duplicate_index)] = dst;
-        comm.duplicate_count.set(comm.duplicate_count.value + 1, now_us);
-        return true;
-    }
-
-    const bool promoted = promote_dsc_notifications(model, now_us, source, false);
-    if (alert_ack && promoted) {
-        comm.acknowledged_count.set(comm.acknowledged_count.value + 1, now_us);
-    } else if (alert_ack && !promoted) {
-        dst.orphan_ack = true;
-        comm.orphan_ack_count.set(comm.orphan_ack_count.value + 1, now_us);
-    }
-
-    push_recent_dsc_call(comm, dst, now_us);
-    comm.call_count.set(comm.call_count.value + 1, now_us);
-    if (expansion_timeout) {
+    ship_data_model::commit_latest_dsc_call(model, now_us);
+    if (expansion_timeout && !dst.duplicate) {
         comm.expansion_timeout_count.set(comm.expansion_timeout_count.value + 1, now_us);
     }
-
     return true;
 }
 

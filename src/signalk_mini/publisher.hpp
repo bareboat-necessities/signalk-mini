@@ -481,12 +481,30 @@ private:
             accepted = add_or_split_result(sink, frame, path, [&](SignalKJsonStreamWriter& out) {
                 return signalk_json_write_mapped_scalar(out, leaf.value);
             }, result);
+            if (accepted && result == SignalKDeltaFrame::AddResult::TooLarge && leaf.value.kind == SignalKMappedValueKind::Alert)
+                accepted = add_shortened_alert(sink, frame, path, *leaf.value.alert, result);
             if (accepted && result == SignalKDeltaFrame::AddResult::TooLarge) {
                 ++dropped_publish_count_;
                 note_absent();
             }
         });
         return accepted;
+    }
+
+    // The state of an alert must arrive, so its texts give way: first the place.
+    template<typename DeltaSink>
+    bool add_shortened_alert(DeltaSink& sink, SignalKDeltaFrame& frame, const char* path,
+                             ship_data_model::DeviceAlertReport alert, SignalKDeltaFrame::AddResult& result) {
+        while (result == SignalKDeltaFrame::AddResult::TooLarge && (alert.location[0] || alert.text[0])) {
+            char* const text = alert.location[0] ? alert.location : alert.text;
+            const size_t len = strlen(text);
+            text[len > 16 ? len - len / 4 : len - 1] = '\0';
+            if (!add_or_split_result(sink, frame, path, [&](SignalKJsonStreamWriter& out) {
+                    return signalk_json_write_alert(out, alert);
+                }, result)) return false;
+        }
+        if (result != SignalKDeltaFrame::AddResult::TooLarge) ++truncated_value_count_;
+        return true;
     }
 
     // Adds one mapped value. If it cannot fit even an empty delta, an object is

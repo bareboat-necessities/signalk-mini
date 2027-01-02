@@ -10,12 +10,14 @@ namespace ship_data_model {
 #if defined(ARDUINO)
 inline constexpr size_t ChargerCapacity = 2;
 inline constexpr size_t InverterCapacity = 2;
+inline constexpr size_t ConverterCapacity = 2;
 inline constexpr size_t AcBusCapacity = 1;
 inline constexpr size_t DcSourceCapacity = 2;
 inline constexpr size_t SwitchBankCapacity = 2;
 #else
 inline constexpr size_t ChargerCapacity = 8;
 inline constexpr size_t InverterCapacity = 8;
+inline constexpr size_t ConverterCapacity = 8;
 inline constexpr size_t AcBusCapacity = 8;
 inline constexpr size_t DcSourceCapacity = 8;
 inline constexpr size_t SwitchBankCapacity = 8;
@@ -30,6 +32,11 @@ enum class ChargerState : uint8_t {
 };
 enum class ChargerMode : uint8_t { standalone, primary, secondary, echo };
 enum class InverterState : uint8_t { invert, ac_passthru, load_sense, fault, disabled };
+enum class ConverterState : uint8_t {
+    off, low_power, fault, bulk, absorption, float_charge,
+    storage, equalize, pass_through, inverting, assisting
+};
+enum class ConditionState : uint8_t { good, warning, error };
 
 template<typename Real = float>
 struct ChargerData : InstanceRecord<> {
@@ -58,6 +65,15 @@ struct InverterData : InstanceRecord<> {
     AcPhaseData<Real> ac[AcPhaseCount];
 };
 
+// A combined charger and inverter.
+struct ConverterData : InstanceRecord<> {
+    InstanceValue<ConverterState> operating_state;
+    InstanceValue<ConditionState> temperature;
+    InstanceValue<ConditionState> overload;
+    InstanceValue<ConditionState> low_dc_voltage;
+    InstanceValue<ConditionState> ripple;
+};
+
 // An AC input or bus, such as shore power or a generator.
 template<typename Real = float>
 struct AcBusData : InstanceRecord<> {
@@ -84,6 +100,7 @@ template<typename Real = float>
 struct ElectricalData {
     InstanceTable<ChargerData<Real>, ChargerCapacity> chargers;
     InstanceTable<InverterData<Real>, InverterCapacity> inverters;
+    InstanceTable<ConverterData, ConverterCapacity> converters;
     InstanceTable<AcBusData<Real>, AcBusCapacity> ac_buses;
     InstanceTable<DcSourceData<Real>, DcSourceCapacity> dc_sources;
     InstanceTable<SwitchBankData, SwitchBankCapacity> switch_banks;

@@ -220,7 +220,9 @@ public:
         case ModelField::AutopilotEnabled: return map_text(signalk_autopilot_state(model.autopilot.controller), signalk_path::SteeringAutopilotState, out);
         case ModelField::AutopilotHeadingDeg: return map_number(model.autopilot.controller.heading_deg, signalk_path::SteeringAutopilotHeadingMagnetic, out, UnitTransform::DegToRad);
         case ModelField::AutopilotHeadingCommandDeg: return map_number(model.autopilot.controller.heading_command_deg, signalk_path::SteeringAutopilotTargetHeadingMagnetic, out, UnitTransform::DegToRad);
+        case ModelField::AutopilotWindAngleCommandDeg: return map_number(model.autopilot.controller.wind_angle_command_deg, signalk_path::SteeringAutopilotTargetWindAngleApparent, out, UnitTransform::DegToRad);
         case ModelField::AutopilotWarnings: return map_uint(model.autopilot.status.warnings, signalk_path::SteeringAutopilotWarnings, out);
+        case ModelField::RouteActiveName: return map_text(model.route.active.name, signalk_path::NavigationCourseGreatCircleActiveRouteName, out);
         case ModelField::RouteActiveWaypointCount: return map_int(model.route.active.waypoint_count, signalk_path::NavigationRouteWaypointCount, out);
         case ModelField::RouteLogTotalDistanceNmi: return map_number(model.route.log.total_distance_nmi, signalk_path::NavigationLog, out, UnitTransform::NmiToM);
         case ModelField::RouteLogTripDistanceNmi: return map_number(model.route.log.trip_distance_nmi, signalk_path::NavigationTripLog, out, UnitTransform::NmiToM);

@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "instance_schema.hpp"
 #include "signalk_mapper.hpp"
 #include "units.hpp"
 
@@ -176,8 +177,18 @@ inline bool signalk_json_write_scalar_value(SignalKJsonStreamWriter& out, Signal
     return false;
 }
 
+inline bool signalk_json_write_alert(SignalKJsonStreamWriter& out, const ship_data_model::DeviceAlertReport& alert) {
+    const bool active = alert.state == ship_data_model::AlertState::active;
+    return out.append_raw("{\"state\":") && out.append_quoted(active ? instance_text(alert.severity) : "normal") &&
+           out.append_raw(!active || alert.acknowledged ? ",\"method\":[]" :
+                          alert.silenced ? ",\"method\":[\"visual\"]" : ",\"method\":[\"visual\",\"sound\"]") &&
+           out.append_raw(",\"message\":") && out.append_quoted(alert.text) &&
+           (!alert.location[0] || (out.append_raw(",\"location\":") && out.append_quoted(alert.location))) && out.append_char('}');
+}
+
 template<typename Real>
 inline bool signalk_json_write_mapped_scalar(SignalKJsonStreamWriter& out, const SignalKMappedValue<Real>& value) {
+    if (value.kind == SignalKMappedValueKind::Alert) return value.alert && signalk_json_write_alert(out, *value.alert);
     if (value.kind == SignalKMappedValueKind::Number && value.has_coordinate) return out.append_real(value.coordinate);
     return signalk_json_write_scalar_value(out, value.kind, value.number, value.boolean, value.text);
 }

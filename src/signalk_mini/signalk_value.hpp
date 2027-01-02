@@ -27,7 +27,7 @@ enum class SignalKObjectKind : uint8_t {
     LegacyComm,
 };
 
-enum class SignalKMappedValueKind : uint8_t { Number, Bool, Text, Object };
+enum class SignalKMappedValueKind : uint8_t { Number, Bool, Text, Object, Alert };
 
 template<typename Real>
 struct SignalKMappedValue {
@@ -43,6 +43,7 @@ struct SignalKMappedValue {
     ship_data_model::Coordinate coordinate{};
     bool boolean = false;
     const char* text = nullptr;
+    const ship_data_model::DeviceAlertReport* alert = nullptr; // a Signal K notification
     SourceId source_id = 0;
     uint64_t peer = 0;
     uint64_t last_update_us = 0;
