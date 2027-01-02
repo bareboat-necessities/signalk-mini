@@ -852,8 +852,8 @@ private:
         using State = ship_data_model::AlertState;
         ship_data_model::DeviceAlertKey key;
         if (!alert_key(c, key)) return;
-        uint64_t state = 2, cause = 0;
-        c.in.raw(216, 8, state);
+        uint64_t state, cause = 0;
+        if (!c.in.raw(216, 8, state) || state >= 0xfd) return; // it does not say
         c.in.raw(104, 16, cause);
         const bool active = state > 1; // 0 is disabled, 1 is normal
         auto* alert = ship_data_model::touch_device_alert(c.model.notifications.device_alerts, key, active, c.now);

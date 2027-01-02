@@ -526,6 +526,12 @@ void alerts() {
     REQUIRE(bus.raw(126983, alert_message(0x12, 1001, 2, 1)));
     REQUIRE(alert->report.value.silenced && !alert->report.value.acknowledged && std::string(alert->report.value.text) == "High temperature");
     REQUIRE(bus.raw(126983, alert_message(0x12, 1001, 4)) && alert->report.value.acknowledged);
+    // A message without a state changes nothing, and neither raises an alert.
+    auto silent = alert_message(0x12, 1001, 0xff);
+    REQUIRE(bus.raw(126983, silent) && alert->report.value.acknowledged);
+    silent = alert_message(0x12, 1002, 2);
+    silent.pop_back();
+    REQUIRE(bus.raw(126983, silent) && !table.find(0, {AlertSeverity::alarm, AlertCategory::technical, 5, 1002}));
     // The same alert about something else is over.
     REQUIRE(bus.raw(126983, alert_message(0x12, 1001, 1, 0, 9)) && alert->report.value.state == AlertState::active);
     REQUIRE(bus.raw(126983, alert_message(0x12, 1001, 1)) && alert->report.value.state == AlertState::normal);
@@ -585,6 +591,10 @@ void dsc() {
     REQUIRE(bus.raw(129808, dsc_message(108, 118, 117, 200))); // no such latitude
     REQUIRE(bus.model.notifications.dsc.safety.active && !call.latitude_deg.valid && call.end_signal_type == DscEndSignalType::unknown);
     REQUIRE(bus.raw(129808, dsc_message(100, 100, 127)) && comm.call_count.value == 4);
+    // A call from another position is another call.
+    REQUIRE(bus.raw(129808, dsc_message(112, 105, 127, 36.75)) && !call.duplicate);
+    REQUIRE(comm.call_count.value == 5 && comm.distress_count.value == 2);
+    VALUE(distress.latitude_deg, 36.75, 1e-7);
     const auto whole = dsc_message(112, 105, 127);
     for (size_t size = 0; size < whole.size(); ++size) REQUIRE(bus.raw(129808, {whole.begin(), whole.begin() + static_cast<long>(size)}));
 }

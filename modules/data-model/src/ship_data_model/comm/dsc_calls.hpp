@@ -65,7 +65,8 @@ bool dsc_is_repeat(const DscCallData<Real>& a, const DscCallData<Real>& b) {
            dsc_same_value(a.format_specifier, b.format_specifier) && dsc_same_value(a.category, b.category) &&
            dsc_same_value(a.nature_or_first_telecommand, b.nature_or_first_telecommand) &&
            dsc_same_value(a.communication_or_second_telecommand, b.communication_or_second_telecommand) &&
-           strcmp(a.position_code, b.position_code) == 0 &&
+           strcmp(a.position_code, b.position_code) == 0 && dsc_same_value(a.latitude_deg, b.latitude_deg) &&
+           dsc_same_value(a.longitude_deg, b.longitude_deg) && dsc_same_value(a.utc_time_s, b.utc_time_s) &&
            strcmp(a.address_or_distress_mmsi, b.address_or_distress_mmsi) == 0 && strcmp(a.field10, b.field10) == 0 &&
            a.end_of_sequence == b.end_of_sequence && a.end_signal_type == b.end_signal_type;
 }
