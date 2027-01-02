@@ -100,6 +100,54 @@ std::string actisense(const tN2kMsg& message, uint8_t source) {
     return out + "\x10\x03";
 }
 
+std::string ikonvert_line(const tN2kMsg& message, uint8_t source) {
+    static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string line = "!PDGY," + std::to_string(message.PGN) + ",3," + std::to_string(source) + ",255,1.5,";
+    for (int i = 0; i < message.DataLen; i += 3) {
+        uint32_t bits = 0;
+        for (int j = 0; j < 3; ++j) bits = bits << 8 | (i + j < message.DataLen ? message.Data[i + j] : 0u);
+        for (int j = 0; j < 4 && i + j <= message.DataLen; ++j) line += digits[bits >> (18 - 6 * j) & 63];
+    }
+    return line + "\r\n";
+}
+
+std::string with_checksum(const std::string& sentence) {
+    unsigned sum = 0;
+    for (size_t i = 1; i < sentence.size(); ++i) sum ^= static_cast<uint8_t>(sentence[i]);
+    char text[8];
+    std::snprintf(text, sizeof(text), "*%02X\r\n", sum);
+    return sentence + text;
+}
+
+std::string pcdin(const tN2kMsg& message, uint8_t source) {
+    char text[40];
+    std::snprintf(text, sizeof(text), "$PCDIN,%06lX,000C72EA,%02X,", message.PGN, source);
+    std::string sentence = text;
+    for (int i = 0; i < message.DataLen; ++i) {
+        std::snprintf(text, sizeof(text), "%02X", message.Data[i]);
+        sentence += text;
+    }
+    return with_checksum(sentence);
+}
+
+// One sentence for each CAN frame of a fast-packet message.
+std::vector<std::string> mxpgn(const tN2kMsg& message, uint8_t source) {
+    std::vector<std::string> sentences;
+    for (int at = 0, number = 0; at < message.DataLen; ++number) {
+        uint8_t data[8] = {static_cast<uint8_t>(number), static_cast<uint8_t>(message.DataLen)};
+        for (int i = number ? 1 : 2; i < 8; ++i) data[i] = at < message.DataLen ? message.Data[at++] : 0xff;
+        char text[40];
+        std::snprintf(text, sizeof(text), "$MXPGN,%06lX,38%02X,", message.PGN, source);
+        std::string sentence = text;
+        for (int i = 7; i >= 0; --i) {
+            std::snprintf(text, sizeof(text), "%02X", data[i]);
+            sentence += text;
+        }
+        sentences.push_back(with_checksum(sentence));
+    }
+    return sentences;
+}
+
 // A pseudo-terminal behind a fixed name, like a USB gateway behind a udev link.
 struct Gateway {
     char directory[40] = "/tmp/signalk-mini-n2k-XXXXXX";
@@ -337,6 +385,148 @@ void serial() {
     REQUIRE(second.sends("ydnu-8", "electrical.batteries.1.voltage"));
 }
 
+void connect_to(Fd& socket, int type, uint16_t port) {
+    socket.reset(::socket(AF_INET, type, 0));
+    const sockaddr_in address = loopback(port);
+    REQUIRE(::connect(socket.fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0);
+}
+
+void ikonvert() {
+    const std::string start = "$PDGY,N2NET_INIT,ALL\r\n", off_bus = "$PDGY,000000,,,,,,,\r\n", on_bus = "$PDGY,000000,4,,5,482,1,0\r\n";
+    tN2kMsg battery, other;
+    SetN2kPGN127508(battery, 1, 12.5, 3, 293.15, 1);
+    SetN2kPGN127508(other, 2, 12.5, 3, 293.15, 1);
+
+    Fd listener, gateway, sender;
+    Gateway usb;
+    usb.plug_in();
+    ConnectorConfig connectors[] = {connector("navlink", ConnectorTransport::TcpClient, Nmea2000Format::Ikonvert),
+                                    connector("udp", ConnectorTransport::Udp, Nmea2000Format::Ikonvert),
+                                    connector("usb", ConnectorTransport::Serial, Nmea2000Format::Ikonvert)};
+    connectors[0].transport.tcp_client.port = bind_any(listener, SOCK_STREAM);
+    REQUIRE(::listen(listener.fd, 2) == 0);
+    const uint16_t udp = connectors[1].transport.udp.listen_port = free_port(SOCK_DGRAM);
+    connectors[2].transport.serial.device = usb.path.c_str();
+    Session session(server(connectors, 3));
+    REQUIRE(session.wait([&] { return (gateway.fd = ::accept4(listener.fd, nullptr, nullptr, SOCK_NONBLOCK)) >= 0; }));
+
+    // A network gateway gets the start command only when it asks for it.
+    std::string commands;
+    auto receive = [&] {
+        char bytes[100];
+        const ssize_t n = ::read(gateway.fd, bytes, sizeof(bytes));
+        if (n > 0) commands.append(bytes, static_cast<size_t>(n));
+        return commands.size() >= start.size();
+    };
+    send_bytes(gateway.fd, on_bus + ikonvert_line(battery, 30));
+    REQUIRE(session.sends("navlink-30", "electrical.batteries.1.voltage") && !receive());
+    send_bytes(gateway.fd, off_bus);
+    REQUIRE(session.wait(receive) && commands == start);
+    send_bytes(gateway.fd, "$PDGY,ACK,N2NET_INIT,ALL\r\n" + on_bus);
+    session.wait([] { return false; }, 50);
+    receive();
+    REQUIRE(commands == start);
+
+    connect_to(sender, SOCK_DGRAM, udp);
+    send_bytes(sender.fd, off_bus + ikonvert_line(other, 31));
+    REQUIRE(session.sends("udp-31", "electrical.batteries.2.voltage"));
+
+    REQUIRE(usb.take() == start);
+    send_bytes(usb.master.fd, off_bus);
+    REQUIRE(session.wait([&] { return usb.take() == start; }));
+    send_bytes(usb.master.fd, ikonvert_line(battery, 32));
+    REQUIRE(session.sends("usb-32", "electrical.batteries.1.voltage"));
+    REQUIRE(session.app.nmea2000_error_count() == 0 && session.app.nmea2000_message_count() == 3);
+}
+
+// $PCDIN and $MXPGN between the sentences of an NMEA 0183 connector.
+void in_nmea0183() {
+    auto nmea0183 = [](const char* label, ConnectorTransport transport) {
+        ConnectorConfig config = connector(label, transport, Nmea2000Format::None);
+        config.protocol.kind = ConnectorProtocol::Nmea0183;
+        config.protocol.nmea0183.validate_checksum = true;
+        config.protocol.nmea0183.validate_checksum_configured = true;
+        return config;
+    };
+    Fd listener, gateway, first, second, sender;
+    Gateway usb;
+    usb.plug_in();
+    ConnectorConfig connectors[] = {nmea0183("client", ConnectorTransport::TcpClient), nmea0183("server", ConnectorTransport::TcpServer),
+                                    nmea0183("udp", ConnectorTransport::Udp), nmea0183("usb", ConnectorTransport::Serial)};
+    connectors[0].transport.tcp_client.port = bind_any(listener, SOCK_STREAM);
+    REQUIRE(::listen(listener.fd, 2) == 0);
+    connectors[1].transport.tcp_server.host = "127.0.0.1";
+    const uint16_t tcp = connectors[1].transport.tcp_server.port = free_port(SOCK_STREAM);
+    const uint16_t udp = connectors[2].transport.udp.listen_port = free_port(SOCK_DGRAM);
+    connectors[3].transport.serial.device = usb.path.c_str();
+    Session session(server(connectors, 4));
+    REQUIRE(session.wait([&] { return (gateway.fd = ::accept(listener.fd, nullptr, nullptr)) >= 0; }));
+
+    tN2kMsg battery[5], fix, longest;
+    for (uint8_t i = 0; i < 5; ++i) SetN2kPGN127508(battery[i], i, 12.5, 3, 293.15, 1);
+    SetN2kGNSS(fix, 1, 20000, 43200, 60.125, 24.5, 12.5, N2kGNSSt_GPS, N2kGNSSm_GNSSfix, 9, 0.8);
+    SetN2kPGN129540(longest, 1, N2kDD072_Unavailable);
+    for (uint8_t i = 0; i < 18; ++i) {
+        tSatelliteInfo satellite;
+        satellite.PRN = static_cast<uint8_t>(i + 1);
+        satellite.Elevation = 0.5;
+        satellite.Azimuth = 0.1 * i;
+        satellite.SNR = 40;
+        satellite.RangeResiduals = 0;
+        satellite.UsageStatus = N2kDD124_UsedInSolutionWithoutDifferentialCorrections;
+        REQUIRE(AppendN2kPGN129540(longest, satellite));
+    }
+    REQUIRE(longest.DataLen == 219);
+
+    // Both kinds of sentences, a tag block, and a sentence in two pieces.
+    const std::string depth = with_checksum("$SDDBT,,f,8.5,M,,F"), tag = "\\s:mux*3F\\";
+    send_bytes(gateway.fd, depth + tag + pcdin(battery[0], 30).substr(0, 30));
+    REQUIRE(session.sends("client", "environment.depth"));
+    send_bytes(gateway.fd, pcdin(battery[0], 30).substr(30));
+    REQUIRE(session.sends("client-n2k-30", "electrical.batteries.0.voltage"));
+    send_bytes(gateway.fd, pcdin(longest, 31));
+    REQUIRE(session.sends("client-n2k-31", "navigation.gnss.satellitesInView"));
+    for (const auto& sentence : mxpgn(fix, 32)) send_bytes(gateway.fd, sentence + depth);
+    REQUIRE(session.sends("client-n2k-32", "navigation.position"));
+
+    // Damaged and unknown messages, and requests to send.
+    const auto errors = [&] { return session.app.nmea2000_error_count(); };
+    const auto before = errors();
+    REQUIRE(before == 0 && session.app.nmea2000_message_count() == 3);
+    std::string bad = pcdin(battery[1], 30);
+    bad[30] ^= 1;
+    send_bytes(gateway.fd, bad + with_checksum("$PCDIN,01F119,0,0F,2") + "$PCDIN,01F119,00000000,0F,2AAF00D1067414FF\r\n" + with_checksum("$MXPGN,01F119,3801,00"));
+    REQUIRE(session.wait([&] { return errors() == before + 4; }));
+    send_bytes(gateway.fd, with_checksum("$MXPGN,01F214,B801,FFFFFFFFFFFFFF01") + with_checksum("$PCDIN,01FFFF,0,0F,2A") + depth);
+    REQUIRE(session.sends("client", "environment.depth") && errors() == before + 4 && !session.battery(1));
+
+    // The same device address behind two senders: two devices. Their frames
+    // do not mix, and one goes without the other.
+    connect_to(first, SOCK_STREAM, tcp);
+    connect_to(second, SOCK_STREAM, tcp);
+    send_bytes(first.fd, pcdin(battery[2], 40));
+    REQUIRE(session.sends("server-1-n2k-40", "electrical.batteries.2.voltage"));
+    send_bytes(second.fd, pcdin(battery[3], 40));
+    REQUIRE(session.sends("server-2-n2k-40", "electrical.batteries.3.voltage"));
+    const auto one = mxpgn(fix, 41);
+    for (const auto& sentence : one) {
+        send_bytes(first.fd, sentence);
+        session.wait([] { return false; }, 3);
+        if (&sentence != &one.back()) send_bytes(second.fd, sentence);
+    }
+    REQUIRE(session.sends("server-1-n2k-41", "navigation.position") && session.stream.find("server-2-n2k-41") == std::string::npos);
+    first.reset();
+    REQUIRE(session.wait([&] { return !session.battery(2); }) && session.battery(3) && session.battery(0));
+    gateway.reset();
+    REQUIRE(session.wait([&] { return !session.battery(0); }) && session.battery(3));
+
+    connect_to(sender, SOCK_DGRAM, udp);
+    send_bytes(sender.fd, depth + pcdin(battery[4], 50));
+    REQUIRE(session.wait([&] { return session.stream.find("-n2k-50\"") != std::string::npos; }) && session.battery(4));
+    send_bytes(usb.master.fd, depth + pcdin(longest, 60) + pcdin(battery[1], 60));
+    REQUIRE(session.sends("usb-n2k-60", "electrical.batteries.1.voltage"));
+}
+
 // Needs a virtual CAN interface:
 //   modprobe vcan && ip link add vcan0 type vcan && ip link set vcan0 up
 bool can() {
@@ -444,6 +634,8 @@ int main() {
     rejected_configurations();
     network();
     serial();
+    ikonvert();
+    in_nmea0183();
     const bool has_can = can();
     if (has_can) can_sends();
     if (!has_can && std::getenv("SIGNALK_MINI_REQUIRE_VCAN")) {

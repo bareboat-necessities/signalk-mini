@@ -199,7 +199,7 @@ private:
 
     uint32_t nmea2000_total(uint32_t n2k::Receiver::Counters::*counter) const {
         uint32_t total = 0;
-        connectors_.for_each_nmea2000_receiver([&](const n2k::Receiver& receiver) { total += receiver.counters().*counter; });
+        connectors_.for_each_nmea2000_counters([&](const n2k::Receiver::Counters& counters) { total += counters.*counter; });
         return total;
     }
 

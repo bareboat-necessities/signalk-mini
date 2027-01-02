@@ -5,6 +5,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #include "memory_profile.hpp"
 
@@ -106,6 +107,7 @@ enum class Nmea2000Format : uint8_t {
     Actisense, // binary: NGT-1, NGX-1, W2K-1
     YdRaw,     // RAW text: Yacht Devices YDWG-02, YDEN-02, YDNU-02
     N2kAscii,  // text: Actisense W2K-1
+    Ikonvert,  // text: Digital Yacht iKonvert, NavLink2
 };
 
 struct Nmea2000ProtocolConfig {
@@ -243,10 +245,22 @@ struct SignalKMiniConfig {
     size_t connector_count = sizeof(default_connector_configs) / sizeof(default_connector_configs[0]);
 };
 
-// Number that tells the senders behind one connector apart in source labels.
-// For NMEA 2000 that is the address on the bus; its peers start at 1.
-inline uint64_t peer_number(const ConnectorConfig* connectors, size_t count, size_t connector, uint64_t peer) {
-    return connectors && connector < count && connectors[connector].protocol.kind == ConnectorProtocol::Nmea2000 ? peer - 1 : peer;
+// Peer of an NMEA 2000 device whose messages come inside the NMEA 0183
+// sentences of `sender`, which is itself a peer of the connector or 0.
+inline uint64_t tunneled_peer(uint64_t sender, uint8_t address) { return uint64_t{1} << 63 | sender << 8 | address; }
+
+// Writes what tells the senders behind one connector apart in source labels:
+// "-35" for the NMEA 2000 device at address 35, whose peer is 36, "-n2k-35" if
+// its messages come in NMEA 0183 sentences, and else the number of the peer.
+// Takes at most 25 bytes. Returns what snprintf() returns.
+inline int write_peer_suffix(char* dst, size_t size, const ConnectorConfig* connectors, size_t count, size_t connector, uint64_t peer) {
+    if (peer >> 63) {
+        const unsigned long long sender = peer << 1 >> 9;
+        const unsigned address = peer & 0xff;
+        return sender ? snprintf(dst, size, "-%llu-n2k-%u", sender, address) : snprintf(dst, size, "-n2k-%u", address);
+    }
+    const bool nmea2000 = connectors && connector < count && connectors[connector].protocol.kind == ConnectorProtocol::Nmea2000;
+    return snprintf(dst, size, "-%llu", static_cast<unsigned long long>(nmea2000 ? peer - 1 : peer));
 }
 
 // Standard MCU/sketch-owned input configuration.

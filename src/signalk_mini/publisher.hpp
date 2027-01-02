@@ -307,9 +307,10 @@ private:
     const char* receiver_label(ReceiverId id, char (&buffer)[96]) const {
         const char* base = label_for_source(id.source);
         if (!id.peer) return base;
-        snprintf(buffer, sizeof(buffer), "%.72s-%llu", base ? base : "signalk-mini",
-                 static_cast<unsigned long long>(peer_number(config_.connectors, config_.connector_count,
-                                                            static_cast<size_t>(id.source) - FirstConnectorSourceId, id.peer)));
+        const int length = snprintf(buffer, sizeof(buffer), "%.71s", base ? base : "signalk-mini");
+        const size_t used = length < 0 ? 0 : static_cast<size_t>(length) < 71 ? static_cast<size_t>(length) : 71;
+        write_peer_suffix(buffer + used, sizeof(buffer) - used, config_.connectors, config_.connector_count,
+                          static_cast<size_t>(id.source) - FirstConnectorSourceId, id.peer);
         return buffer;
     }
 

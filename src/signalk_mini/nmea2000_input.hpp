@@ -21,8 +21,11 @@ namespace signalk_mini {
 template<typename Real, size_t QueueCapacity = DefaultModelChangeQueueCapacity>
 class Nmea2000Input {
 public:
-    explicit Nmea2000Input(ModelStore<Real, QueueCapacity>& store) : store_(store) {}
+    // `first_peer` is the peer of the device at address 0.
+    explicit Nmea2000Input(ModelStore<Real, QueueCapacity>& store, uint64_t first_peer = 1)
+        : store_(store), first_peer_(first_peer) {}
 
+    // Of a connector of its own, without another `first_peer`.
     static ReceiverId receiver(SourceId connector, uint8_t address) {
         return {connector, static_cast<uint64_t>(address) + 1};
     }
@@ -30,7 +33,7 @@ public:
     // Returns whether the message is one that the decoder knows.
     bool feed(const n2k::Message& message, SourceId connector, uint64_t now,
               ship_data_model::SensorSource source = ship_data_model::SensorSource::nmea2000) {
-        const ReceiverId id = receiver(connector, message.source);
+        const ReceiverId id = device_receiver(connector, message.source);
         if (message.pgn == 60928) {
             address_claimed(message, connector, now);
             return true;
@@ -75,7 +78,7 @@ public:
 
     // The connection to the bus is gone, and with it every device on it.
     void disconnect(SourceId connector, uint64_t now) {
-        for (const Device& known : devices_) store_.disconnect(receiver(connector, known.address), now);
+        for (const Device& known : devices_) store_.disconnect(device_receiver(connector, known.address), now);
         devices_.clear();
     }
 
@@ -84,6 +87,8 @@ private:
         uint8_t address;
         uint64_t name; // 0 until it claims its address
     };
+
+    ReceiverId device_receiver(SourceId connector, uint8_t address) const { return {connector, first_peer_ + address}; }
 
     Device& device(uint8_t address) {
         for (Device& known : devices_) if (known.address == address) return known;
@@ -99,7 +104,7 @@ private:
         for (Device& known : devices_) {
             const bool here = known.address == message.source;
             if (here ? known.name && known.name != name : known.name == name) {
-                store_.disconnect(receiver(connector, known.address), now);
+                store_.disconnect(device_receiver(connector, known.address), now);
                 known.name = 0;
             }
         }
@@ -224,6 +229,7 @@ private:
     }
 
     ModelStore<Real, QueueCapacity>& store_;
+    const uint64_t first_peer_;
     n2k::Decoder<Real> decoder_;
     std::vector<Device> devices_;
 };
